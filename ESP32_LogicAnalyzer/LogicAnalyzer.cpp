@@ -3,9 +3,40 @@
 #include "hal/capture_backend.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "hal/esp32s3/capture_backend_esp32s3.h"
+#include "driver/ledc.h"
 #endif
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "hal/esp_soc_compat.h"
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(LOGIC_ANALYZER_S3_TEST_SIGNAL)
+namespace {
+constexpr uint8_t kS3TestSignalPin = 47;
+constexpr uint32_t kS3TestSignalHz = 1000;
+
+void start_s3_test_signal()
+{
+    ledc_timer_config_t timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = LEDC_TIMER_1,
+        .freq_hz = kS3TestSignalHz,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ESP_ERROR_CHECK(ledc_timer_config(&timer));
+
+    ledc_channel_config_t channel = {
+        .gpio_num = kS3TestSignalPin,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_1,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_1,
+        .duty = 512,
+        .hpoint = 0,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&channel));
+}
+} // namespace
 #endif
 
 esp_err_t LogicAnalyzer::hal_esp32_dma_desc_init_bridge(void *ctx, int raw_byte_size)
@@ -40,6 +71,10 @@ void LogicAnalyzer::begin()
 #endif
 
     OLS_Port.begin(OLS_Port_Baud);
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(LOGIC_ANALYZER_S3_TEST_SIGNAL)
+    start_s3_test_signal();
+#endif
 
     // WiFi.mode(WIFI_OFF);
     // btStop();
