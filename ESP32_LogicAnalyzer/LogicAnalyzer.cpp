@@ -72,8 +72,8 @@ void LogicAnalyzer::begin()
     cfg.gpio_bus[13] = CH13_PIN;
     cfg.gpio_bus[14] = CH14_PIN;
     cfg.gpio_bus[15] = CH15_PIN;
-    cfg.gpio_clk_out = CLK_OUT; // Used for LedC output
-    cfg.gpio_clk_in = CLK_OUT;   // ESP32-S3 native backend uses one pin for CAM_CLK and CAM_PCLK
+    cfg.gpio_clk_out = CLK_OUT;
+    cfg.gpio_clk_in = CLK_OUT;
 
     // GPIO 20,24,28,29,30,31 results bootloop
 
@@ -85,7 +85,7 @@ void LogicAnalyzer::begin()
     // fill_dma_desc( bufdesc );
     capture_backend::InitConfig backend_cfg = {};
     backend_cfg.ctx = this;
-    backend_cfg.gpio_clk_in = CLK_OUT;
+    backend_cfg.gpio_clk_in = cfg.gpio_clk_in;
     backend_cfg.bits = CAPTURE_BUS_BITS_16;
     backend_cfg.parallel = &cfg;
     backend_cfg.raw_byte_size = CAPTURE_SIZE;
@@ -180,7 +180,9 @@ void LogicAnalyzer::handleCommand(int cmdByte)
         divider += cmdBytes[1];
         divider = divider << 8;
         divider += cmdBytes[0];
-#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        capture_backend::set_sample_rate(100000000UL / (divider + 1UL));
+#else
         setupDelay();
 #endif
         break;
@@ -312,10 +314,14 @@ void LogicAnalyzer::captureMilli()
     ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
     rle_init();
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (readCount > s_state->dma_sample_count)
+        readCount = s_state->dma_sample_count;
+#endif
     const auto capture_result = capture_backend::capture(this, 2000);
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(_DEBUG_MODE_)
     const auto snap = capture_backend_esp32s3::debug_snapshot();
-    if (s_state && s_state->dma_buf && s_state->dma_buf[0])
+    if (capture_result.done && readCount >= 4 && s_state && s_state->dma_buf && s_state->dma_buf[0])
     {
         uint8_t *raw = reinterpret_cast<uint8_t *>(s_state->dma_buf[0]);
         Serial_Debug_Port.printf(
@@ -343,9 +349,35 @@ void LogicAnalyzer::captureMilli()
     }
 #endif
 
-    yield();
-
     digitalWrite(LED_PIN, LOW);
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (!capture_result.done)
+        return;
+    if (!rleEnabled) {
+        uint8_t packet[512];
+        size_t used = 0;
+        const size_t pairs = s_state->dma_sample_per_desc;
+        for (size_t i = readCount / 2; i-- > 0;) {
+            const auto &p = s_state->dma_buf[i / pairs][i % pairs];
+            if (channels_to_read & 1) packet[used++] = p.sample2;
+            if (channels_to_read & 2) packet[used++] = p.unused2;
+            if (channels_to_read & 1) packet[used++] = p.sample1;
+            if (channels_to_read & 2) packet[used++] = p.unused1;
+            if (used == sizeof(packet) || !i) {
+                size_t sent = 0;
+                while (sent < used) {
+                    size_t n = OLS_Port.write(packet + sent, used - sent);
+                    if (!n) return;
+                    sent += n;
+                }
+                used = 0;
+            }
+        }
+        OLS_Port.flush();
+        return;
+    }
+#endif
+    yield();
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.printf("ReadCount:  %d complete\r\n", readCount);
     Serial_Debug_Port.printf("DMA Desc Current: %d\r\n", s_state->dma_desc_cur);

@@ -28,6 +28,7 @@ struct Result {
 };
 
 bool init(const InitConfig &cfg);
+void set_sample_rate(uint32_t sample_rate_hz);
 Result capture(void *ctx, uint32_t timeout_ms);
 
 } // namespace capture_backend

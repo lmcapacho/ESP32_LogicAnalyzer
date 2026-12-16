@@ -55,6 +55,15 @@ bool init(const InitConfig &cfg)
 #endif
 }
 
+void set_sample_rate(uint32_t sample_rate_hz)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    capture_backend_esp32s3::set_sample_rate(sample_rate_hz);
+#else
+    (void)sample_rate_hz;
+#endif
+}
+
 Result capture(void *ctx, uint32_t timeout_ms)
 {
     logic_analyzer_state_t *state = capture_backend_bridge::get_logic_state(ctx);

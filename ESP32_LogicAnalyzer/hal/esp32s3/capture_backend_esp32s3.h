@@ -20,6 +20,7 @@ struct DebugSnapshot {
 };
 
 bool init(const capture_backend_bridge::Config &cfg);
+void set_sample_rate(uint32_t sample_rate_hz);
 void start();
 void stop();
 bool configure(const capture_config_t *cfg, int raw_byte_size);
