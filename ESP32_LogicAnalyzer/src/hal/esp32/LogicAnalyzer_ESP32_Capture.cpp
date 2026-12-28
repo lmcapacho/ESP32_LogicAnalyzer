@@ -1,4 +1,4 @@
-#include "../../LogicAnalyzer.h"
+#include "../../../LogicAnalyzer.h"
 #include "../capture_backend_bridge.h"
 
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -241,9 +241,9 @@ void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
     gpio_setup_in(cfg->gpio_clk_in, sig_clk, false);
     // gpio_matrix_in(0x38,    I2S0I_WS_IN_IDX, false);
 
-    gpio_matrix_in(0x38, I2S0I_V_SYNC_IDX, false);
-    gpio_matrix_in(0x38, I2S0I_H_SYNC_IDX, false);
-    gpio_matrix_in(0x38, I2S0I_H_ENABLE_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_V_SYNC_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_H_SYNC_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_H_ENABLE_IDX, false);
 
     // Enable and configure I2S peripheral
     periph_module_enable(PERIPH_I2S0_MODULE);

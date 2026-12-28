@@ -1,5 +1,5 @@
 #include "capture_backend_bridge.h"
-#include "../LogicAnalyzer.h"
+#include "../../LogicAnalyzer.h"
 #include <assert.h>
 #include <stdlib.h>
 #include "esp_heap_caps.h"

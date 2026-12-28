@@ -1,43 +1,9 @@
 #include "LogicAnalyzer.h"
 #include "SumpRle.h"
-#include "hal/capture_backend_bridge.h"
-#include "hal/capture_backend.h"
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-#include "hal/esp32s3/capture_backend_esp32s3.h"
-#include "driver/ledc.h"
-#endif
+#include "src/hal/capture_backend_bridge.h"
+#include "src/hal/capture_backend.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
-#include "hal/esp_soc_compat.h"
-#endif
-
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(LOGIC_ANALYZER_S3_TEST_SIGNAL)
-namespace {
-constexpr uint8_t kS3TestSignalPin = 47;
-constexpr uint32_t kS3TestSignalHz = 1000;
-
-void start_s3_test_signal()
-{
-    ledc_timer_config_t timer = {
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_10_BIT,
-        .timer_num = LEDC_TIMER_1,
-        .freq_hz = kS3TestSignalHz,
-        .clk_cfg = LEDC_AUTO_CLK,
-    };
-    ESP_ERROR_CHECK(ledc_timer_config(&timer));
-
-    ledc_channel_config_t channel = {
-        .gpio_num = kS3TestSignalPin,
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = LEDC_CHANNEL_1,
-        .intr_type = LEDC_INTR_DISABLE,
-        .timer_sel = LEDC_TIMER_1,
-        .duty = 512,
-        .hpoint = 0,
-    };
-    ESP_ERROR_CHECK(ledc_channel_config(&channel));
-}
-} // namespace
+#include "src/hal/esp_soc_compat.h"
 #endif
 
 esp_err_t LogicAnalyzer::hal_esp32_dma_desc_init_bridge(void *ctx, int raw_byte_size)
@@ -92,18 +58,9 @@ void LogicAnalyzer::begin()
     capture_config_t cfg;
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.begin(Serial_Debug_Port_Baud);
-// Using for development
-// OLS_Port.begin(OLS_Port_Baud, SERIAL_8N1, 13, 12);
 #endif
 
     OLS_Port.begin(OLS_Port_Baud);
-
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(LOGIC_ANALYZER_S3_TEST_SIGNAL)
-    start_s3_test_signal();
-#endif
-
-    // WiFi.mode(WIFI_OFF);
-    // btStop();
 
     pinMode(LED_PIN, OUTPUT);
 
@@ -299,7 +256,6 @@ void LogicAnalyzer::handleCommand(int cmdByte)
     }
 }
 
-
 void LogicAnalyzer::getCmd(byte *cmdBytes)
 {
     delay(10);
@@ -384,35 +340,6 @@ void LogicAnalyzer::captureMilli()
 
     const auto capture_result = capture_backend::capture(
         this, divider, captureInterrupted, {trigger, trigger_values, delayCount});
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(_DEBUG_MODE_)
-    const auto snap = capture_backend_esp32s3::debug_snapshot();
-    if (capture_result.done && readCount >= 4 && s_state && s_state->dma_buf && s_state->dma_buf[0])
-    {
-        uint8_t *raw = reinterpret_cast<uint8_t *>(s_state->dma_buf[0]);
-        Serial_Debug_Port.printf(
-            "S3RUN done=%u desc=%u ready=%u eof=%u last=0x%08lX first=0x%08lX buf=%02X %02X %02X %02X %02X %02X %02X %02X\r\n",
-            capture_result.done ? 1 : 0,
-            static_cast<unsigned>(capture_result.completed_desc_count),
-            snap.dma_ready ? 1 : 0,
-            static_cast<unsigned>(snap.eof_count),
-            static_cast<unsigned long>(snap.last_eof_desc),
-            static_cast<unsigned long>(snap.last_first_word),
-            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
-        Serial_Debug_Port.flush();
-    }
-    else
-    {
-        Serial_Debug_Port.printf(
-            "S3RUN done=%u desc=%u ready=%u eof=%u last=0x%08lX first=0x%08lX buf=NA\r\n",
-            capture_result.done ? 1 : 0,
-            static_cast<unsigned>(capture_result.completed_desc_count),
-            snap.dma_ready ? 1 : 0,
-            static_cast<unsigned>(snap.eof_count),
-            static_cast<unsigned long>(snap.last_eof_desc),
-            static_cast<unsigned long>(snap.last_first_word));
-        Serial_Debug_Port.flush();
-    }
-#endif
 
     digitalWrite(LED_PIN, LOW);
     if (!capture_result.done || captureInterrupted())
@@ -473,22 +400,6 @@ void LogicAnalyzer::captureMilli()
         filled_sample_offset = filled_full_sample_offset;
 
     capture_dma_elem_t cur;
-
-    /*
-      Serial_Debug_Port.printf("\r\nRAW BlocX \r\n");
-      for ( int i = 0 ; i < 100 ; i++ ){
-         cur = (capture_dma_elem_t&)s_state->dma_buf[0][i];
-         Serial_Debug_Port.printf("0x%X, ", cur.sample2);
-         Serial_Debug_Port.printf("0x%X, ", cur.sample1);
-       }
-
-      Serial_Debug_Port.printf("\r\nRAW Block InpuX:\r\n");
-      for ( int i = 0 ; i < 400 ; i+=2 ){
-         uint8_t *crx = (uint8_t*)s_state->dma_buf[0];
-         Serial_Debug_Port.printf("0x%X, ", *(crx+i) );
-         }
-       Serial_Debug_Port.println();
-    */
 
     if (s_state->dma_desc_triggered < 0)
     {                                    // if not triggered mode,
@@ -607,8 +518,7 @@ void LogicAnalyzer::gpio_setup_in(int gpio, int sig, int inv)
         return;
     PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
     gpio_set_direction((gpio_num_t)gpio, (gpio_mode_t)GPIO_MODE_DEF_INPUT);
-    // gpio_matrix_in(gpio, sig, inv, false);
-    gpio_matrix_in(gpio, sig, false);
+    esp_rom_gpio_connect_in_signal(gpio, sig, false);
 #else
     (void)gpio;
     (void)sig;

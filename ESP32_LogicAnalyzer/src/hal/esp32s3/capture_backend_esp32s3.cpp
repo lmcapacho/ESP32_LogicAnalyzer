@@ -2,7 +2,7 @@
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "trigger_window.h"
-#include "../../LogicAnalyzer.h"
+#include "../../../LogicAnalyzer.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/periph_ctrl.h"
@@ -56,9 +56,6 @@ struct S3BackendState {
     bool dma_ready = false;
     volatile bool capture_done = false;
     size_t completed_desc_count = 0;
-    volatile uint32_t eof_count = 0;
-    volatile uintptr_t last_eof_desc = 0;
-    uint32_t last_first_word = 0;
 };
 
 S3BackendState s_s3 = {};
@@ -246,9 +243,6 @@ static void configure_camera(const capture_config_t *cfg)
 
 static void start_dma_capture_s3(size_t capture_bytes, bool circular = false)
 {
-    s_s3.eof_count = 0;
-    s_s3.last_eof_desc = 0;
-    s_s3.last_first_word = 0;
     s_s3.capture_done = false;
     s_s3.completed_desc_count = 0;
 
@@ -350,8 +344,7 @@ Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)())
     }
 
     const bool descriptor_error = in.int_raw.in_dscr_err;
-    s_s3.eof_count = in.int_raw.in_suc_eof;
-    s_s3.last_eof_desc = in.suc_eof_des_addr;
+    const bool eof = in.int_raw.in_suc_eof;
     stop();
     size_t received = 0;
     for (size_t i = 0; i < active_desc; ++i) {
@@ -362,10 +355,8 @@ Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)())
         ++s_s3.completed_desc_count;
     }
     s_s3.capture_done = !descriptor_error && s_s3.completed_desc_count == active_desc &&
-                        received >= capture_bytes && s_s3.eof_count;
-    if (s_s3.capture_done)
-        memcpy(&s_s3.last_first_word, s_s3.frame_buf[0], sizeof(uint32_t));
-    else
+                        received >= capture_bytes && eof;
+    if (!s_s3.capture_done)
         ESP_LOGW(S3_HAL_TAG, "Incomplete DMA capture: %u/%u bytes", received, capture_bytes);
     return Result{ s_s3.capture_done, s_s3.completed_desc_count };
 }
@@ -418,8 +409,6 @@ Result captureTriggered(size_t samples, capture_backend::Trigger trigger, bool (
         next = (next + 1) % active_desc;
     }
     const bool overrun = in.int_raw.in_dscr_err || in.int_raw.in_dscr_empty;
-    s_s3.eof_count = in.int_raw.in_suc_eof;
-    s_s3.last_eof_desc = in.suc_eof_des_addr;
     stop();
     if (aborted || cancelled())
         return {false, s_s3.completed_desc_count};
@@ -434,19 +423,8 @@ Result captureTriggered(size_t samples, capture_backend::Trigger trigger, bool (
     }
 
     window.linearize(s_s3.frame_buf, active_desc, oldest, width / 2);
-    memcpy(&s_s3.last_first_word, s_s3.frame_buf[0], sizeof(uint32_t));
     s_s3.capture_done = true;
     return {true, s_s3.completed_desc_count};
-}
-
-DebugSnapshot debug_snapshot()
-{
-    return DebugSnapshot{
-        s_s3.dma_ready,
-        s_s3.eof_count,
-        s_s3.last_eof_desc,
-        s_s3.last_first_word,
-    };
 }
 
 } // namespace capture_backend_esp32s3

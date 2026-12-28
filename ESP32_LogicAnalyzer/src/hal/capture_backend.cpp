@@ -1,6 +1,6 @@
 #include "capture_backend.h"
 
-#include "../LogicAnalyzer.h"
+#include "../../LogicAnalyzer.h"
 #include "capture_backend_bridge.h"
 #include "esp_log.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)

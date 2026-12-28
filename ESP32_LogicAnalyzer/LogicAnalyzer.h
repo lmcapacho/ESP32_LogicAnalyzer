@@ -1,7 +1,7 @@
 #include <Arduino.h>
 #include "esp_err.h"
 #include "esp_intr_alloc.h"
-#include "hal/esp_soc_compat.h"
+#include "src/hal/esp_soc_compat.h"
 
 #include "LogicAnalyzerConfig.h"
 

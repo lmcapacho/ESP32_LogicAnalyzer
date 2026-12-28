@@ -1,4 +1,4 @@
-#include "../ESP32_LogicAnalyzer/hal/esp32s3/trigger_window.h"
+#include "../ESP32_LogicAnalyzer/src/hal/esp32s3/trigger_window.h"
 #include <cassert>
 #include <vector>
 
