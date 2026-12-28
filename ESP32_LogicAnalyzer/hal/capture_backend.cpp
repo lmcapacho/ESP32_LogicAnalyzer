@@ -31,7 +31,7 @@ bool init(const InitConfig &cfg)
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     logic_analyzer_state_t *state = nullptr;
-    const size_t extra = capture_backend_esp32s3::searchSamples * sizeof(uint16_t);
+    const size_t extra = capture_backend_esp32s3::ringSlackSamples * sizeof(uint16_t);
     if (capture_backend_bridge::allocate_dma_state_buffers(&state, cfg.raw_byte_size + extra) != ESP_OK)
         return false;
     capture_backend_bridge::set_logic_state(cfg.ctx, state);
@@ -78,24 +78,13 @@ Result capture(void *ctx, uint32_t divider, bool (*cancelled)(), Trigger trigger
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     const auto samples = capture_backend_bridge::get_capture_byte_count(ctx);
-    const auto total = samples + (trigger.mask ? capture_backend_esp32s3::searchSamples : 0);
-    const uint32_t timeout_ms = 2000 + uint64_t(total) * (divider + 1) / 100000;
-    state->dma_done = false;
-    state->dma_desc_cur = 0;
-    while (!cancelled()) {
-        const auto native = capture_backend_esp32s3::capture(total, timeout_ms, cancelled);
-        if (!native.done)
-            return Result{false, native.completed_desc_count};
-        if (!trigger.mask || capture_backend_esp32s3::selectWindow(
-                state->dma_buf, state->dma_sample_per_desc, total, samples,
-                trigger.delay_samples, trigger.mask, trigger.value)) {
-            state->dma_done = true;
-            state->dma_desc_cur = native.completed_desc_count;
-            return Result{true, native.completed_desc_count};
-        }
-        delay(1);
-    }
-    return Result{false, 0};
+    const uint32_t timeout_ms = 2000 + uint64_t(samples) * (divider + 1) / 100000;
+    const auto native = trigger.mask
+        ? capture_backend_esp32s3::captureTriggered(samples, trigger, cancelled)
+        : capture_backend_esp32s3::capture(samples, timeout_ms, cancelled);
+    state->dma_done = native.done;
+    state->dma_desc_cur = native.completed_desc_count;
+    return Result{native.done, native.completed_desc_count};
 #else
     if (!capture_backend_bridge::start_dma_capture())
         return Result{false, 0};

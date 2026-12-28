@@ -1,6 +1,7 @@
 #include "capture_backend_esp32s3.h"
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "trigger_window.h"
 #include "../../LogicAnalyzer.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -243,7 +244,7 @@ static void configure_camera(const capture_config_t *cfg)
     s_s3.dma_ready = s_pclk_output_ready && dma_init_channel();
 }
 
-static void start_dma_capture_s3(size_t capture_bytes)
+static void start_dma_capture_s3(size_t capture_bytes, bool circular = false)
 {
     s_s3.eof_count = 0;
     s_s3.last_eof_desc = 0;
@@ -256,6 +257,8 @@ static void start_dma_capture_s3(size_t capture_bytes)
     const size_t dma_bytes = capture_bytes <= 65536 ? capture_bytes :
         calc_dma_desc_count(capture_bytes) * kS3DmaChunkBytes;
     configure_dma_descriptors(dma_bytes);
+    if (circular)
+        s_s3.dma_desc[active_desc - 1].next = s_s3.dma_desc;
     cam_reset_and_fifo();
 
     auto &in = GDMA.channel[s_s3.dma_num].in;
@@ -263,7 +266,7 @@ static void start_dma_capture_s3(size_t capture_bytes)
     in.int_ena.val = 0;
     in.conf0.in_rst = 1;
     in.conf0.in_rst = 0;
-    in.conf1.in_check_owner = 0;
+    in.conf1.in_check_owner = circular;
     in.peri_sel.sel = 5;
 
     LCD_CAM.cam_ctrl.cam_vs_eof_en = 0;
@@ -365,6 +368,75 @@ Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)())
     else
         ESP_LOGW(S3_HAL_TAG, "Incomplete DMA capture: %u/%u bytes", received, capture_bytes);
     return Result{ s_s3.capture_done, s_s3.completed_desc_count };
+}
+
+Result captureTriggered(size_t samples, capture_backend::Trigger trigger, bool (*cancelled)())
+{
+    constexpr size_t width = kS3DmaChunkBytes / sizeof(uint16_t);
+    const size_t capacity = s_s3.raw_byte_size / sizeof(uint16_t);
+    if (!s_s3.dma_ready || !s_sample_rate_hz || !samples || samples % 2 ||
+        samples + width > capacity || cancelled())
+        return {false, 0};
+
+    TriggerWindow window(samples, trigger.delay_samples, trigger.mask, trigger.value);
+    const uint32_t stallMs = 1000 + 2000 * width / s_sample_rate_hz;
+    auto &in = GDMA.channel[s_s3.dma_num].in;
+    size_t oldest = 0, next = 0;
+    start_dma_capture_s3(s_s3.raw_byte_size, true);
+    uint32_t progress = millis();
+    bool ready = false;
+    bool aborted = false;
+    while (!in.int_raw.in_dscr_err && !in.int_raw.in_dscr_empty) {
+        if (cancelled()) {
+            aborted = true;
+            break;
+        }
+        const volatile auto &d = s_s3.dma_desc[next];
+        if (d.dw0.owner) {
+            if (millis() - progress >= stallMs)
+                break;
+            delay(1);
+            continue;
+        }
+        __sync_synchronize();
+        if (d.dw0.length != kS3DmaChunkBytes || d.dw0.err_eof || !d.dw0.suc_eof)
+            break;
+        progress = millis();
+        ++s_s3.completed_desc_count;
+        if (window.append(s_s3.frame_buf[next], width / 2)) {
+            ready = true;
+            break;
+        }
+        if (window.releaseOldest(width)) {
+            auto &returned = s_s3.dma_desc[oldest];
+            returned.dw0 = {};
+            returned.dw0.size = kS3DmaChunkBytes;
+            __sync_synchronize();
+            static_cast<volatile dmadesc_t &>(returned).dw0.owner = 1;
+            oldest = (oldest + 1) % active_desc;
+        }
+        next = (next + 1) % active_desc;
+    }
+    const bool overrun = in.int_raw.in_dscr_err || in.int_raw.in_dscr_empty;
+    s_s3.eof_count = in.int_raw.in_suc_eof;
+    s_s3.last_eof_desc = in.suc_eof_des_addr;
+    stop();
+    if (aborted || cancelled())
+        return {false, s_s3.completed_desc_count};
+    if (!ready || overrun) {
+#ifdef _DEBUG_MODE_
+        Serial_Debug_Port.printf("S3RING %s blocks=%u next=%u\r\n",
+            overrun ? "descriptor error/overrun" :
+            (millis() - progress >= stallMs ? "stalled" : "invalid block"),
+            unsigned(s_s3.completed_desc_count), unsigned(next));
+#endif
+        return {false, s_s3.completed_desc_count};
+    }
+
+    window.linearize(s_s3.frame_buf, active_desc, oldest, width / 2);
+    memcpy(&s_s3.last_first_word, s_s3.frame_buf[0], sizeof(uint32_t));
+    s_s3.capture_done = true;
+    return {true, s_s3.completed_desc_count};
 }
 
 DebugSnapshot debug_snapshot()
