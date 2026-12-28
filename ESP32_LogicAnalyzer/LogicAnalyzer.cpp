@@ -382,7 +382,8 @@ void LogicAnalyzer::captureMilli()
         readCount = s_state->dma_sample_count;
     digitalWrite(LED_PIN, HIGH);
 
-    const auto capture_result = capture_backend::capture(this, divider, captureInterrupted);
+    const auto capture_result = capture_backend::capture(
+        this, divider, captureInterrupted, {trigger, trigger_values, delayCount});
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(_DEBUG_MODE_)
     const auto snap = capture_backend_esp32s3::debug_snapshot();
     if (capture_result.done && readCount >= 4 && s_state && s_state->dma_buf && s_state->dma_buf[0])

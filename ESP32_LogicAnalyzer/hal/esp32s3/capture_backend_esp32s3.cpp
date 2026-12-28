@@ -329,7 +329,7 @@ bool configure(const capture_config_t *cfg, logic_analyzer_state_t *state)
 Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)())
 {
     const size_t capture_bytes = samples * sizeof(uint16_t);
-    if (!s_s3.dma_ready || !s_sample_rate_hz || !capture_bytes || samples > 65536 ||
+    if (!s_s3.dma_ready || !s_sample_rate_hz || !capture_bytes ||
         capture_bytes > s_s3.raw_byte_size || capture_bytes % 4)
         return Result{false, 0};
 

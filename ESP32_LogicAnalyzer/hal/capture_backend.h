@@ -29,6 +29,12 @@ struct Result {
 
 bool init(const InitConfig &cfg);
 void set_sample_rate(uint32_t sample_rate_hz);
-Result capture(void *ctx, uint32_t divider, bool (*cancelled)());
+struct Trigger {
+    uint16_t mask;
+    uint16_t value;
+    uint32_t delay_samples;
+};
+
+Result capture(void *ctx, uint32_t divider, bool (*cancelled)(), Trigger trigger);
 
 } // namespace capture_backend
