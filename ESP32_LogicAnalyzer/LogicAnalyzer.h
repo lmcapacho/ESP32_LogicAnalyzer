@@ -1,14 +1,11 @@
 #include <Arduino.h>
-#include "rom/lldesc.h"
-#include "soc/i2s_struct.h"
-#include "driver/periph_ctrl.h"
-#include "esp32/rom/gpio.h"
-#include "soc/io_mux_reg.h"
-#include "soc/gpio_periph.h"
+#include "esp_err.h"
+#include "esp_intr_alloc.h"
+#include "src/hal/esp_soc_compat.h"
 
 #include "LogicAnalyzerConfig.h"
 
-#define I2S_PARALLEL_BITS I2S_PARALLEL_BITS_16
+#define CAPTURE_BUS_BITS_DEFAULT CAPTURE_BUS_BITS_16
 #define DMA_MAX (4096 - 4)
 
 /* XON/XOFF are not supported. */
@@ -48,10 +45,10 @@
 
 typedef enum
 {
-    I2S_PARALLEL_BITS_8 = 8,
-    I2S_PARALLEL_BITS_16 = 16,
-    I2S_PARALLEL_BITS_32 = 32,
-} i2s_parallel_cfg_bits_t;
+    CAPTURE_BUS_BITS_8 = 8,
+    CAPTURE_BUS_BITS_16 = 16,
+    CAPTURE_BUS_BITS_32 = 32,
+} capture_bus_bits_t;
 
 typedef enum
 {
@@ -72,30 +69,30 @@ typedef enum
     /* camera sends byte sequence: s1, s2, s3, s4, ...
      * fifo receives: 00 s1 00 00, 00 s2 00 00, 00 s3 00 00, ...
      */
-} i2s_sampling_mode_t;
+} capture_sampling_mode_t;
 
 typedef struct
 {
     void *memory;
     size_t size;
-} i2s_parallel_buffer_desc_t;
+} capture_buffer_desc_t;
 
-typedef struct
+typedef struct capture_config_t
 {
     int8_t gpio_bus[16];
     int8_t gpio_clk_in;
     int8_t gpio_clk_out;
 
     int clkspeed_hz;
-    i2s_parallel_cfg_bits_t bits;
-    i2s_parallel_buffer_desc_t *buf;
-} i2s_parallel_config_t;
+    capture_bus_bits_t bits;
+    capture_buffer_desc_t *buf;
+} capture_config_t;
 
 typedef struct
 {
     volatile lldesc_t *dmadesc;
     int desccount;
-} i2s_parallel_state_t;
+} capture_bus_state_t;
 
 typedef union
 {
@@ -112,12 +109,12 @@ typedef union
         uint16_t val1;
     };
     uint32_t val;
-} dma_elem_t;
+} capture_dma_elem_t;
 
-typedef struct
+typedef struct logic_analyzer_state_t
 {
     lldesc_t *dma_desc;
-    dma_elem_t **dma_buf;
+    capture_dma_elem_t **dma_buf;
     volatile bool dma_done;
     size_t dma_desc_count;
     volatile size_t dma_desc_cur;
@@ -128,7 +125,7 @@ typedef struct
     size_t dma_sample_count;
     size_t dma_val_per_desc;
     size_t dma_sample_per_desc;
-    i2s_sampling_mode_t sampling_mode;
+    capture_sampling_mode_t sampling_mode;
     //    dma_filter_t dma_filter;
     intr_handle_t i2s_intr_handle;
     //    QueueHandle_t data_ready;
@@ -136,22 +133,32 @@ typedef struct
     //    TaskHandle_t dma_filter_task;
 } logic_analyzer_state_t;
 
-void IRAM_ATTR i2s_wrapper(void *arg);
+namespace capture_backend_bridge {
+logic_analyzer_state_t *get_logic_state(void *ctx);
+void set_logic_state(void *ctx, logic_analyzer_state_t *state);
+uint32_t get_capture_byte_count(void *ctx);
+}
+
 
 class LogicAnalyzer
 {
+    friend logic_analyzer_state_t *capture_backend_bridge::get_logic_state(void *ctx);
+    friend void capture_backend_bridge::set_logic_state(void *ctx, logic_analyzer_state_t *state);
+    friend uint32_t capture_backend_bridge::get_capture_byte_count(void *ctx);
+
 public:
     void begin(void);
     void handleCommand(int cmd);
-    void i2s_isr(void *arg);
+    void esp32_capture_isr(void *arg);
 
 private:
     uint8_t channels_to_read = 3;
 
-    i2s_parallel_buffer_desc_t bufdesc;
+    capture_buffer_desc_t bufdesc;
 
-    i2s_parallel_state_t *i2s_state[2] = {NULL, NULL};
-    logic_analyzer_state_t *s_state;
+    capture_bus_state_t *i2s_state[2] = {NULL, NULL};
+    logic_analyzer_state_t *s_state = nullptr;
+    bool capture_backend_ready = true;
 
     uint32_t time_debug_indice_dma[10];
     uint16_t time_debug_indice_dma_p = 0;
@@ -180,18 +187,20 @@ private:
     void enable_out_clock(uint32_t freq_in_hz);
     
     void dma_desc_deinit();
-    esp_err_t dma_desc_init(int raw_byte_size);
-    bool start_dma_capture(void);
-    void abort_dma_capture();
-    void dma_serializer(dma_elem_t *dma_buffer);
+    esp_err_t esp32_dma_desc_init(int raw_byte_size);
+    bool esp32_start_dma_capture(void);
+    void dma_serializer(capture_dma_elem_t *dma_buffer);
     void dmabuff_compresser_ch1(uint8_t *dma_buffer);
     void dmabuff_compresser_ch2(uint8_t *dma_buffer);
 
-    bool i2s_conf_reset();
-    void i2s_parallel_setup(const i2s_parallel_config_t *cfg);
+    void esp32_parallel_setup(const capture_config_t *cfg);
+
+    static esp_err_t hal_esp32_dma_desc_init_bridge(void *ctx, int raw_byte_size);
+    static void hal_esp32_parallel_setup_bridge(void *ctx, const capture_config_t *cfg);
+    static bool hal_esp32_start_capture_bridge(void *ctx);
 
 };
 
 uint16_t buff_process_trigger_1(uint16_t *buff, int size, bool printit = true);
 uint16_t buff_process_trigger_0(uint16_t *buff, int size, bool printit = true);
-int calc_needed_dma_descs_for(i2s_parallel_buffer_desc_t *desc);
+int calc_needed_dma_descs_for(capture_buffer_desc_t *desc);

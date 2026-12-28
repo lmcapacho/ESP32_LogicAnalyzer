@@ -1,5 +1,25 @@
 #include "LogicAnalyzer.h"
 #include "SumpRle.h"
+#include "src/hal/capture_backend_bridge.h"
+#include "src/hal/capture_backend.h"
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "src/hal/esp_soc_compat.h"
+#endif
+
+esp_err_t LogicAnalyzer::hal_esp32_dma_desc_init_bridge(void *ctx, int raw_byte_size)
+{
+    return static_cast<LogicAnalyzer *>(ctx)->esp32_dma_desc_init(raw_byte_size);
+}
+
+void LogicAnalyzer::hal_esp32_parallel_setup_bridge(void *ctx, const capture_config_t *cfg)
+{
+    static_cast<LogicAnalyzer *>(ctx)->esp32_parallel_setup(cfg);
+}
+
+bool LogicAnalyzer::hal_esp32_start_capture_bridge(void *ctx)
+{
+    return static_cast<LogicAnalyzer *>(ctx)->esp32_start_dma_capture();
+}
 
 // libsigrok 0.5.2 can start a new capture without sending RESET on Stop.
 // Leave the complete command queued for loop(), including its payload.
@@ -28,21 +48,21 @@ static bool captureInterrupted()
 
 void LogicAnalyzer::begin()
 {
-    i2s_parallel_config_t cfg;
+    capture_backend::Hooks backend_hooks = {};
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+    backend_hooks.allocate_state = &LogicAnalyzer::hal_esp32_dma_desc_init_bridge;
+    backend_hooks.configure_bus = &LogicAnalyzer::hal_esp32_parallel_setup_bridge;
+    backend_hooks.arm_capture = &LogicAnalyzer::hal_esp32_start_capture_bridge;
+#endif
+
+    capture_config_t cfg;
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.begin(Serial_Debug_Port_Baud);
-// Using for development
-// OLS_Port.begin(OLS_Port_Baud, SERIAL_8N1, 13, 12);
 #endif
 
     OLS_Port.begin(OLS_Port_Baud);
 
-    // WiFi.mode(WIFI_OFF);
-    // btStop();
-
     pinMode(LED_PIN, OUTPUT);
-
-    dma_desc_init(CAPTURE_SIZE);
 
     // GPIO01 used for UART 0 RX, able to use it if you select different UART port (1,2) as OLS_Port
     // GPIO03 used for UART 0 TX
@@ -70,20 +90,34 @@ void LogicAnalyzer::begin()
     cfg.gpio_bus[13] = CH13_PIN;
     cfg.gpio_bus[14] = CH14_PIN;
     cfg.gpio_bus[15] = CH15_PIN;
-
-    cfg.gpio_clk_out = CLK_OUT; // Used for LedC output
-    cfg.gpio_clk_in = CLK_IN;   // Used for XCK input from LedC
+    cfg.gpio_clk_out = CLK_OUT;
+    cfg.gpio_clk_in = CLK_IN;
 
     // GPIO 20,24,28,29,30,31 results bootloop
 
-    // cfg.bits = I2S_PARALLEL_BITS_8; //not implemented yet...
-    cfg.bits = I2S_PARALLEL_BITS_16;
+    cfg.bits = CAPTURE_BUS_BITS_16;
     cfg.clkspeed_hz = 2 * 1000 * 1000; // resulting pixel clock = 1MHz
     cfg.buf = &bufdesc;
 
     // enable_out_clock(I2S_HZ);
     // fill_dma_desc( bufdesc );
-    i2s_parallel_setup(&cfg);
+    capture_backend::InitConfig backend_cfg = {};
+    backend_cfg.ctx = this;
+    backend_cfg.gpio_clk_in = cfg.gpio_clk_in;
+    backend_cfg.bits = CAPTURE_BUS_BITS_16;
+    backend_cfg.parallel = &cfg;
+    backend_cfg.raw_byte_size = CAPTURE_SIZE;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    backend_cfg.hooks = nullptr;
+#else
+    backend_cfg.hooks = &backend_hooks;
+#endif
+    if (!capture_backend::init(backend_cfg))
+    {
+        capture_backend_ready = false;
+        return;
+    }
+
 }
 
 void LogicAnalyzer::handleCommand(int cmdByte)
@@ -101,7 +135,7 @@ void LogicAnalyzer::handleCommand(int cmdByte)
         trigger = 0;
         trigger_values = 0;
         stop_at_desc = -1;
-        readCount = s_state->dma_sample_count;
+        readCount = s_state ? s_state->dma_sample_count : 0;
         delayCount = 0;
         channels_to_read = 3;
         rleEnabled = false;
@@ -113,6 +147,8 @@ void LogicAnalyzer::handleCommand(int cmdByte)
         // OLS_Port.print(F("1SLO"));
         break;
     case SUMP_ARM:
+        if (!capture_backend_ready)
+            break;
         captureMilli();
         break;
     case SUMP_TRIGGER_MASK_CH_A:
@@ -171,7 +207,11 @@ void LogicAnalyzer::handleCommand(int cmdByte)
         divider += cmdBytes[1];
         divider = divider << 8;
         divider += cmdBytes[0];
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        capture_backend::set_sample_rate(100000000UL / (divider + 1UL));
+#else
         setupDelay();
+#endif
         break;
     case SUMP_SET_READ_DELAY_COUNT:
         getCmd(cmdBytes);
@@ -267,7 +307,7 @@ void LogicAnalyzer::get_metadata()
     // OLS_Port.write((uint8_t)0x08);//8
     // OLS_Port.write((uint8_t)0x10);//16
     // OLS_Port.write((uint8_t)0x20);//32
-    OLS_Port.write((uint8_t)I2S_PARALLEL_BITS);
+    OLS_Port.write((uint8_t)CAPTURE_BUS_BITS_DEFAULT);
 
     /* protocol version (2) */
     OLS_Port.write((uint8_t)0x41);
@@ -293,55 +333,44 @@ void LogicAnalyzer::captureMilli()
     Serial_Debug_Port.printf("FreeHeap 64 Byte :%u\r\n", heap_caps_get_largest_free_block(64));
     Serial_Debug_Port.printf("Triger Values 0x%X\r\n", trigger_values);
     Serial_Debug_Port.printf("Triger        0x%X\r\n", trigger);
-    Serial_Debug_Port.printf("Running on CORE #%d\r\n", xPortGetCoreID());
-    Serial_Debug_Port.printf("Reading %d Samples\r\n", readCount);
 #endif
     if (readCount > s_state->dma_sample_count)
         readCount = s_state->dma_sample_count;
     digitalWrite(LED_PIN, HIGH);
 
-    if (!start_dma_capture())
-    {
-        digitalWrite(LED_PIN, LOW);
-        return;
-    }
-    yield();
-    I2S0.conf.rx_start = 1;
-    delay(100); // this delay is strictly need for error free capturing...
-
-    // Allow two descriptor periods at the requested SUMP rate plus scheduling slack.
-    // Waiting for a trigger can last indefinitely while descriptors keep arriving.
-    const uint32_t stallMs = 1000 + 2ULL * s_state->dma_val_per_desc * (divider + 1) / 100000;
-    size_t completed = s_state->dma_desc_cur;
-    uint32_t lastProgress = millis();
-    while (!s_state->dma_done)
-    {
-        if (captureInterrupted())
-        {
-            abort_dma_capture();
-            digitalWrite(LED_PIN, LOW);
-            return;
-        }
-        const size_t current = s_state->dma_desc_cur;
-        if (current != completed)
-        {
-            completed = current;
-            lastProgress = millis();
-        }
-        else if (millis() - lastProgress >= stallMs && !s_state->dma_done)
-        {
-            abort_dma_capture();
-            digitalWrite(LED_PIN, LOW);
-            return;
-        }
-        delay(1);
-    }
-
-    yield();
+    const auto capture_result = capture_backend::capture(
+        this, divider, captureInterrupted, {trigger, trigger_values, delayCount});
 
     digitalWrite(LED_PIN, LOW);
-    if (captureInterrupted())
+    if (!capture_result.done || captureInterrupted())
         return;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (!rleEnabled) {
+        uint8_t packet[512];
+        size_t used = 0;
+        const size_t pairs = s_state->dma_sample_per_desc;
+        for (size_t i = readCount / 2; i-- > 0;) {
+            const auto &p = s_state->dma_buf[i / pairs][i % pairs];
+            if (channels_to_read & 1) packet[used++] = p.sample1;
+            if (channels_to_read & 2) packet[used++] = p.unused1;
+            if (channels_to_read & 1) packet[used++] = p.sample2;
+            if (channels_to_read & 2) packet[used++] = p.unused2;
+            if (used == sizeof(packet) || !i) {
+                if (captureInterrupted()) return;
+                size_t sent = 0;
+                while (sent < used) {
+                    size_t n = OLS_Port.write(packet + sent, used - sent);
+                    if (!n) return;
+                    sent += n;
+                }
+                used = 0;
+            }
+        }
+        OLS_Port.flush();
+        return;
+    }
+#endif
+    yield();
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.printf("ReadCount:  %d complete\r\n", readCount);
     Serial_Debug_Port.printf("DMA Desc Current: %d\r\n", s_state->dma_desc_cur);
@@ -370,23 +399,7 @@ void LogicAnalyzer::captureMilli()
     if (filled_sample_offset-- == 0)
         filled_sample_offset = filled_full_sample_offset;
 
-    dma_elem_t cur;
-
-    /*
-      Serial_Debug_Port.printf("\r\nRAW BlocX \r\n");
-      for ( int i = 0 ; i < 100 ; i++ ){
-         cur = (dma_elem_t&)s_state->dma_buf[0][i];
-         Serial_Debug_Port.printf("0x%X, ", cur.sample2);
-         Serial_Debug_Port.printf("0x%X, ", cur.sample1);
-       }
-
-      Serial_Debug_Port.printf("\r\nRAW Block InpuX:\r\n");
-      for ( int i = 0 ; i < 400 ; i+=2 ){
-         uint8_t *crx = (uint8_t*)s_state->dma_buf[0];
-         Serial_Debug_Port.printf("0x%X, ", *(crx+i) );
-         }
-       Serial_Debug_Port.println();
-    */
+    capture_dma_elem_t cur;
 
     if (s_state->dma_desc_triggered < 0)
     {                                    // if not triggered mode,
@@ -406,13 +419,19 @@ void LogicAnalyzer::captureMilli()
         for (int j = filled_desc; j >= 0; --j)
         {
             const size_t index = (j + s_state->dma_desc_triggered) % s_state->dma_desc_count;
-            const dma_elem_t *block = s_state->dma_buf[index];
+            const capture_dma_elem_t *block = s_state->dma_buf[index];
             for (int i = j == filled_desc ? filled_sample_offset : filled_full_sample_offset; i >= 0; --i)
             {
                 if (captureInterrupted())
                     return;
+                // S3 GDMA stores samples in time order; classic I2S swaps each pair.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+                encoder.add(block[i].val1);
+                encoder.add(block[i].val2);
+#else
                 encoder.add(block[i].val2);
                 encoder.add(block[i].val1);
+#endif
             }
         }
         encoder.finish();
@@ -493,12 +512,18 @@ brexit:
 
 void LogicAnalyzer::gpio_setup_in(int gpio, int sig, int inv)
 {
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+    (void)inv;
     if (gpio == -1)
         return;
     PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
     gpio_set_direction((gpio_num_t)gpio, (gpio_mode_t)GPIO_MODE_DEF_INPUT);
-    // gpio_matrix_in(gpio, sig, inv, false);
-    gpio_matrix_in(gpio, sig, false);
+    esp_rom_gpio_connect_in_signal(gpio, sig, false);
+#else
+    (void)gpio;
+    (void)sig;
+    (void)inv;
+#endif
 }
 
 void LogicAnalyzer::enable_out_clock(uint32_t freq_in_hz)

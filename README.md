@@ -3,25 +3,37 @@
 ![Status](https://img.shields.io/badge/Status-In%20Development-yellow)
 ![License](https://img.shields.io/badge/License-GPL%203.0-blue)
 
-A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP_protocol) compatible 16Bit Logic Analyzer for ESP32 MCUs.
+A 16-channel [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP_protocol) logic analyzer for PulseView. Supports the classic ESP32 and, experimentally, the ESP32-S3 DevKitC-1.
 
 <img src="/docs/images/ESP32_LogicAnalyzer_in_PulseView.png" alt="PulseView" style="width: 80%;" />
 
 ## Specifications
 
-- Uses **ESP32 I2S DMA** and can capture speeds up to **20 MHz**.
-- Supports **8-bit** and **16-bit** operations.
-- **128,000 bytes** of DMA storage, **64,000 samples** with or without RLE. I2S stores 16 bits per sample even when only one byte is sent.
-- RLE compression supported.
-- Default OLS port is **UART0** at **921600 baud, 8N1**.
-- You can configure UART ports and high-speed baud rates for OLS communication by editing the definitions in LogicAnalyzerConfig.h.
+| Feature | ESP32 Dev Module | ESP32-S3 DevKitC-1 |
+|---|---|---|
+| Support | Stable | **Experimental** |
+| PlatformIO environment | `esp32dev` | `esp32s3` |
+| Capture hardware | I2S DMA | LCD_CAM + GDMA |
+| Channels | 16 | 16 |
+| Sampling rate | Up to 20 MHz | Up to 20 MHz (see below) |
+| Sample depth | 64,000 | 64,000 |
+| RLE and level triggers | Yes | Yes |
+| PulseView port | UART0, 921600 8N1 | Native USB, 3000000 8N1 |
+| Clock jumper | GPIO22 to GPIO23 | None |
+
+**ESP32-S3 limits:** A single-channel level trigger on CH0 was tested at
+20 MHz with 10,000 samples. Long captures, multichannel triggers and RLE
+at that rate have not been stress-tested. Start at 1 MHz. The S3 uses a
+circular DMA buffer while waiting for a stage A level match. All masked
+bits must match in the same sample. Capture Ratio sets the pre-trigger
+position. This is a finite capture, not continuous USB streaming.
 
 ### Supported Environments
 
 | Environment    | Status | Details                                 |
 |----------------|--------|-----------------------------------------|
 | PlatformIO     | ✅     | Tested with `platform-espressif32@6.11.0` |
-| Arduino IDE    | ✅     | Tested with `Arduino-ESP32 core 3.3.7` |
+| Arduino IDE / CLI | ESP32 only | Classic ESP32 compiled with Arduino CLI and Arduino-ESP32 3.3.12. Use PlatformIO for S3. |
 
 ### Under Development
 
@@ -38,13 +50,28 @@ A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP
 2. Open the project folder in PlatformIO.
 3. Build the project and flash it to your ESP32.
 
-From the repository root, use `pio run -e esp32dev` to build or
-`pio run -e esp32dev -t upload` to flash. If Python dependencies fail to
+From the repository root, choose one target. Omit `-t upload` and
+`--upload-port` to compile only. Port names are examples; check yours
+with `pio device list`.
+
+```bash
+# Classic ESP32
+pio run -e esp32dev -t upload --upload-port /dev/ttyUSB0
+
+# ESP32-S3 DevKitC-1: use the USB-to-UART connector to flash
+pio run -e esp32s3 -t upload --upload-port /dev/ttyACM0
+```
+
+For the S3, use the **native USB** connector for PulseView after flashing.
+The UART connection is not needed for acquisition. Debug output is off
+by default. The firmware does not drive GPIO47. Use an external 3.3 V logic signal.
+
+If Python dependencies fail to
 install on your host, use an isolated PlatformIO environment (tested with
 Core 6.2.0 and Python 3.12.3) or Arduino CLI. PulseView does not need
 PlatformIO or a Python helper to communicate with the firmware.
 
-#### Arduino CLI
+#### Arduino CLI (classic ESP32)
 
 With Arduino CLI installed, run from the repository root. Replace
 `/dev/ttyUSB0` with your board's port.
@@ -56,22 +83,25 @@ arduino-cli compile --fqbn esp32:esp32:esp32:DebugLevel=none ESP32_LogicAnalyzer
 arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32:DebugLevel=none ESP32_LogicAnalyzer
 ```
 
-#### Arduino IDE
+#### Arduino IDE (classic ESP32)
 
 1. Install the **ESP32 board support** via the Boards Manager (`esp32 by Espressif Systems`).
 2. Open the sketch in `ESP32_LogicAnalyzer/ESP32_LogicAnalyzer.ino`.
 3. Select the board you're using (e.g. `ESP32 Dev Module`).
-4. Use ESP32 Arduino core version `3.3.7`.
+4. Use ESP32 Arduino core version `3.3.12`.
 5. Click **Upload**.
 
 **Important:** If you're using UART0 for OLS communication, set **Core Debug Level = None** in the Arduino IDE before compiling, especially for captures above 10 MHz.
 
 ### PulseView
 
-Connect **GPIO22 to GPIO23** for the sample clock. Close any serial monitor
-and open PulseView with:
+Close any monitor using the capture port. Choose the command for your board:
 ```bash
+# Classic ESP32: connect GPIO22 to GPIO23
 pulseview -D -d ols:conn=/dev/ttyUSB0:serialcomm=921600/8n1
+
+# ESP32-S3: native USB, no clock jumper
+pulseview -D -d ols:conn=/dev/ttyACM1:serialcomm=3000000/8n1
 ```
 Or from the GUI, connect the device and select **Openbench Logic Sniffer & SUMP compatibles (ols)**.
 
@@ -93,7 +123,7 @@ For more details, see the [PulseView documentation](https://sigrok.org/wiki/Puls
   opening the port toggles [DTR/RTS and resets the ESP32](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html).
   Firmware cannot answer during reset. If your board provides an auto-reset
   jumper, disable auto-reset for capture and restore it for flashing.
-- **Detected but no samples:** Check the clock jumper. Try 1,000 samples at
+- **Detected but no samples:** Check the clock jumper on the classic ESP32 only. Try 1,000 samples at
   1 MHz with triggers and RLE disabled. If DMA stops progressing, the
   firmware abandons the capture without sending fabricated samples.
   Stop the acquisition in PulseView, restore the clock and start again.
@@ -105,6 +135,21 @@ For more details, see the [PulseView documentation](https://sigrok.org/wiki/Puls
   so the old capture cannot send data after PulseView has stopped listening.
 
 ## Connections
+
+Connect the target and analyzer grounds. The default
+[board profiles](ESP32_LogicAnalyzer/board_profiles) use these GPIOs, in channel order:
+
+| Channels | ESP32 | ESP32-S3 DevKitC-1 |
+|---|---|---|
+| CH0 to CH7 | 21, 19, 18, 5, 4, 15, 13, 12 | 4, 5, 6, 7, 8, 9, 10, 11 |
+| CH8 to CH15 | 14, 27, 26, 25, 33, 32, 35, 34 | 12, 13, 14, 15, 16, 17, 18, 21 |
+
+**ESP32-S3:** Leave GPIO38 and GPIO39 unconnected. GPIO38 provides the
+sampling clock internally. For a first capture, connect a 1 kHz square
+wave to GPIO4 (CH0), disable RLE and triggers, and select 10,000 samples
+at 1 MHz. Expect ten cycles.
+
+### Classic ESP32 clock and wiring
 
 | Pin      | Connection                              |
 |----------|-----------------------------------------|
@@ -141,6 +186,7 @@ All hardware-related files are located in the [`hardware/`](./hardware) folder a
 This project is a fork of [ESP32_LogicAnalyzer](https://github.com/EUA/ESP32_LogicAnalyzer), created by [Erdem U. Altinyurt](https://github.com/EUA).
 
 This project uses code from:
+- [ok-home/logic_analyzer](https://github.com/ok-home/logic_analyzer) as a reference for the ESP32-S3 LCD_CAM and GDMA port.
 - [esp32-cam-demo](https://github.com/igrr/esp32-cam-demo) for I2S DMA.
 - [Arduino Logic Analyzer](https://github.com/gillham/logic_analyzer) as a SUMP protocol "template".
 

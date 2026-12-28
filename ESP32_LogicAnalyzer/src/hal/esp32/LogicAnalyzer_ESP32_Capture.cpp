@@ -1,16 +1,14 @@
-#include "LogicAnalyzer.h"
+#include "../../../LogicAnalyzer.h"
+#include "../capture_backend_bridge.h"
 
-void LogicAnalyzer::abort_dma_capture()
-{
-    ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
-    I2S0.int_ena.val = 0;
-    I2S0.conf.rx_start = 0;
-    I2S0.in_link.stop = 1;
-    i2s_conf_reset();
-    I2S0.int_clr.val = I2S0.int_raw.val;
-}
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "driver/periph_ctrl.h"
+#include "capture_backend_esp32.h"
+#include "../esp_soc_compat.h"
 
-bool LogicAnalyzer::start_dma_capture(void)
+extern void IRAM_ATTR esp32_capture_isr_wrapper(void *arg);
+
+bool LogicAnalyzer::esp32_start_dma_capture(void)
 {
     s_state->dma_done = false;
     s_state->dma_desc_cur = 0;
@@ -23,7 +21,7 @@ bool LogicAnalyzer::start_dma_capture(void)
         time_debug_indice_dma[i] = 0;
 
     ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
-    if (!i2s_conf_reset())
+    if (!capture_backend_esp32::reset())
         return false;
 
     // Reclaim partially filled descriptors before restarting the link.
@@ -74,7 +72,7 @@ bool LogicAnalyzer::start_dma_capture(void)
     return true;
 }
 
-void LogicAnalyzer::i2s_isr(void *arg)
+void LogicAnalyzer::esp32_capture_isr(void *arg)
 {
     if (trigger == 0)
     {
@@ -148,7 +146,7 @@ void LogicAnalyzer::i2s_isr(void *arg)
 
             // s_state->dma_desc_cur=0;
             esp_intr_disable(s_state->i2s_intr_handle);
-            i2s_conf_reset();
+            capture_backend_esp32::reset();
             I2S0.conf.rx_start = 0;
             s_state->dma_done = true;
         }
@@ -170,83 +168,21 @@ void LogicAnalyzer::dma_desc_deinit()
     free(s_state->dma_desc);
 }
 
-esp_err_t LogicAnalyzer::dma_desc_init(int raw_byte_size)
+esp_err_t LogicAnalyzer::esp32_dma_desc_init(int raw_byte_size)
 {
-    s_state = (logic_analyzer_state_t *)malloc(sizeof(logic_analyzer_state_t));
-    assert(raw_byte_size % 4 == 0);
-
     ESP_LOGD(TAG, "Buffer Total (for DMA): %d bytes", raw_byte_size);
-    size_t dma_desc_count = 1;
-    size_t buf_size = raw_byte_size;
-    /*
-    while (buf_size >= 4096)
-    {
-        buf_size /= 2;
-        dma_desc_count *= 2;
-    }
-    s_state->dma_buf_width = buf_size;
-    s_state->dma_val_per_desc = buf_size/2;
-    s_state->dma_sample_per_desc = buf_size/4;
-    s_state->dma_desc_count = dma_desc_count;
-  */
-    s_state->dma_buf_width = buf_size = 4000;
-    s_state->dma_val_per_desc = 2000;
-    s_state->dma_sample_per_desc = 1000; // 4bytes has only 2bytes sample on 16bit mode.
-    s_state->dma_desc_count = dma_desc_count = raw_byte_size / 4000;
+    esp_err_t err = capture_backend_bridge::allocate_dma_state_buffers(&s_state, raw_byte_size);
+    if (err != ESP_OK)
+        return err;
 
-    ESP_LOGD(TAG, "DMA buffer size: %d", buf_size);
-    ESP_LOGD(TAG, "DMA buffer count: %d", dma_desc_count);
-    ESP_LOGD(TAG, "DMA buffer total: %d bytes", buf_size * dma_desc_count);
-
-    s_state->dma_buf = (dma_elem_t **)malloc(sizeof(dma_elem_t *) * dma_desc_count);
-    if (s_state->dma_buf == NULL)
-    {
-        return ESP_ERR_NO_MEM;
-    }
-    s_state->dma_desc = (lldesc_t *)malloc(sizeof(lldesc_t) * dma_desc_count);
-    if (s_state->dma_desc == NULL)
-    {
-        return ESP_ERR_NO_MEM;
-    }
-    size_t dma_sample_count = 0;
-    for (int i = 0; i < dma_desc_count; ++i)
-    {
-        ESP_LOGD(TAG, "Allocating DMA buffer #%d, size=%d", i, buf_size);
-        dma_elem_t *buf = (dma_elem_t *)malloc(buf_size);
-        if (buf == NULL)
-        {
-            ESP_LOGD(TAG, "NO_MEM!");
-            return ESP_ERR_NO_MEM;
-        }
-        s_state->dma_buf[i] = buf;
-        ESP_LOGV(TAG, "dma_buf[%d]=%p", i, buf);
-
-        lldesc_t *pd = &s_state->dma_desc[i];
-        pd->length = buf_size / 2;
-        dma_sample_count += buf_size / 2; // indeed /4 because each sample is 4 bytes
-        pd->size = buf_size;
-        pd->owner = 1;
-        pd->sosf = 1;
-        pd->buf = (uint8_t *)buf;
-        pd->offset = 0;
-        pd->empty = 0;
-        pd->eof = 0;
-        pd->qe.stqe_next = &s_state->dma_desc[(i + 1) % dma_desc_count];
-        if (i + 1 == dma_desc_count)
-        {
-            pd->eof = 1;
-            pd->qe.stqe_next = 0x0;
-            // pd->eof = 0;
-            // pd->qe.stqe_next = &s_state->dma_desc[0];
-        }
-    }
-    s_state->dma_done = false;
-    s_state->dma_sample_count = dma_sample_count;
-    ESP_LOGD(TAG, "DMA dma_sample_count: %d", dma_sample_count);
-    return ESP_OK;
+    ESP_LOGD(TAG, "DMA buffer size: %d", s_state->dma_buf_width);
+    ESP_LOGD(TAG, "DMA buffer count: %d", s_state->dma_desc_count);
+    ESP_LOGD(TAG, "DMA buffer total: %d bytes", s_state->dma_buf_width * s_state->dma_desc_count);
+    ESP_LOGD(TAG, "DMA dma_sample_count: %d", s_state->dma_sample_count);
+    return err;
 }
 
-bool LogicAnalyzer::i2s_conf_reset()
+bool capture_backend_esp32::reset()
 {
     // Toggle some reset bits in LC_CONF register
     I2S0.lc_conf.in_rst = 1;
@@ -272,7 +208,7 @@ bool LogicAnalyzer::i2s_conf_reset()
     return false;
 }
 
-void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
+void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
 {
 
     // Figure out which signal numbers to use for routing
@@ -305,9 +241,9 @@ void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
     gpio_setup_in(cfg->gpio_clk_in, sig_clk, false);
     // gpio_matrix_in(0x38,    I2S0I_WS_IN_IDX, false);
 
-    gpio_matrix_in(0x38, I2S0I_V_SYNC_IDX, false);
-    gpio_matrix_in(0x38, I2S0I_H_SYNC_IDX, false);
-    gpio_matrix_in(0x38, I2S0I_H_ENABLE_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_V_SYNC_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_H_SYNC_IDX, false);
+    esp_rom_gpio_connect_in_signal(0x38, I2S0I_H_ENABLE_IDX, false);
 
     // Enable and configure I2S peripheral
     periph_module_enable(PERIPH_I2S0_MODULE);
@@ -315,7 +251,7 @@ void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
     // Initialize I2S dev
     //  Toggle some reset bits in LC_CONF register
     //  Toggle some reset bits in CONF register
-    i2s_conf_reset();
+    capture_backend_esp32::reset();
 
     I2S0.conf.rx_slave_mod = 1; // Enable slave mode (sampling clock is external)
     I2S0.conf2.val = 0;         // Enable LCD mode
@@ -372,15 +308,15 @@ void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
     // dev->clkm_conf.clkm_div_num=3; // datasheet says this must be 2 or greater (but lower values seem to work)
 
     // Allocate DMA descriptors
-    i2s_state[0] = (i2s_parallel_state_t *)malloc(sizeof(i2s_parallel_state_t));
-    i2s_parallel_state_t *st = i2s_state[0];
+    i2s_state[0] = (capture_bus_state_t *)malloc(sizeof(capture_bus_state_t));
+    capture_bus_state_t *st = i2s_state[0];
 
     s_state->dma_done = false;
     s_state->dma_desc_cur = 0;
     s_state->dma_received_count = 0;
     s_state->dma_filtered_count = 0;
     // esp_intr_disable(s_state->i2s_intr_handle);
-    //  i2s_conf_reset();
+    //  capture_backend_esp32::reset();
 
     ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
     I2S0.rx_eof_num = s_state->dma_sample_count;
@@ -393,7 +329,7 @@ void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
     // Setup I2S DMA Interrupt
     esp_err_t err = esp_intr_alloc(ETS_I2S0_INTR_SOURCE,
                                    ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_LEVEL1 | ESP_INTR_FLAG_IRAM,
-                                   &i2s_wrapper, NULL, &s_state->i2s_intr_handle);
+                                   &esp32_capture_isr_wrapper, NULL, &s_state->i2s_intr_handle);
 
     // Enable the Interrupt
     // ESP_ERROR_CHECK(esp_intr_enable(s_state->i2s_intr_handle));
@@ -401,7 +337,7 @@ void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)
     //  I2S0.conf.rx_start = 1;
 }
 
-void LogicAnalyzer::dma_serializer(dma_elem_t *dma_buffer)
+void LogicAnalyzer::dma_serializer(capture_dma_elem_t *dma_buffer)
 {
     // 00,s1,00,s2,00,s3,00,s4
     for (int i = 0; i < s_state->dma_buf_width / 4; i++)
@@ -433,7 +369,7 @@ void LogicAnalyzer::dmabuff_compresser_ch2(uint8_t *dma_buffer)
 }
 
 // Calculate the amount of dma descs needed for a buffer desc
-int calc_needed_dma_descs_for(i2s_parallel_buffer_desc_t *desc)
+int calc_needed_dma_descs_for(capture_buffer_desc_t *desc)
 {
     int ret = (desc->size + DMA_MAX - 1) / DMA_MAX;
     return ret;
@@ -458,3 +394,5 @@ uint16_t buff_process_trigger_0(uint16_t *buff, int size, bool printit)
         ESP_LOGD(TAG, "Process trigger 0: 0x%X", a);
     return a;
 }
+
+#endif
