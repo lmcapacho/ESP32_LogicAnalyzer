@@ -96,7 +96,10 @@ For more details, see the [PulseView documentation](https://sigrok.org/wiki/Puls
   Stop the acquisition in PulseView, restore the clock and start again.
 - **Waiting for a trigger:** While DMA is advancing, the analyzer keeps
   waiting. A SUMP reset (`0x00`) cancels acquisition or transmission
-  without rebooting the board.
+  without rebooting the board. The OLS driver in libsigrok 0.5.2 does not
+  send reset on Stop. The LED can stay on until the next capture command
+  or trigger. Keep the trigger input stable until you restart acquisition
+  so the old capture cannot send data after PulseView has stopped listening.
 
 ## Connections
 

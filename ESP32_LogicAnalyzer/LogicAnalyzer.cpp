@@ -1,9 +1,28 @@
 #include "LogicAnalyzer.h"
 
-// Leave RESET queued for loop() so a following QUERY is never discarded.
-static bool resetPending()
+// libsigrok 0.5.2 can start a new capture without sending RESET on Stop.
+// Leave the complete command queued for loop(), including its payload.
+static bool captureInterrupted()
 {
-    return OLS_Port.available() > 0 && OLS_Port.peek() == SUMP_RESET;
+    if (!OLS_Port.available())
+        return false;
+
+    switch (OLS_Port.peek())
+    {
+    case SUMP_RESET:
+    case SUMP_QUERY:
+    case SUMP_GET_METADATA:
+    case SUMP_ARM:
+    case SUMP_TRIGGER_MASK_CH_A:
+    case SUMP_TRIGGER_VALUES_CH_A:
+    case SUMP_TRIGGER_CONFIG_CH_A:
+    case SUMP_SET_DIVIDER:
+    case SUMP_SET_READ_DELAY_COUNT:
+    case SUMP_SET_FLAGS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 void LogicAnalyzer::begin()
@@ -297,7 +316,7 @@ void LogicAnalyzer::captureMilli()
     uint32_t lastProgress = millis();
     while (!s_state->dma_done)
     {
-        if (resetPending())
+        if (captureInterrupted())
         {
             abort_dma_capture();
             digitalWrite(LED_PIN, LOW);
@@ -321,7 +340,7 @@ void LogicAnalyzer::captureMilli()
     yield();
 
     digitalWrite(LED_PIN, LOW);
-    if (resetPending())
+    if (captureInterrupted())
         return;
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.printf("ReadCount:  %d complete\r\n", readCount);
@@ -438,7 +457,7 @@ void LogicAnalyzer::captureMilli()
 #if ALLOW_ZERO_RLE
             for (int i = rle_fill - 4; i >= 0; i -= 4)
             {
-                if (resetPending())
+                if (captureInterrupted())
                     return;
                 // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
                 // if( rle_buff[i+1] !=0 )
@@ -451,7 +470,7 @@ void LogicAnalyzer::captureMilli()
 #else
             for (int i = rle_fill - 2; i >= 0; i -= 2)
             {
-                if (resetPending())
+                if (captureInterrupted())
                     return;
                 OLS_Port.write(rle_buff[i]);
                 OLS_Port.write(rle_buff[i + 1]);
@@ -469,7 +488,7 @@ void LogicAnalyzer::captureMilli()
 
             for (int i = rle_fill - 2; i >= 0; i -= 2)
             {
-                if (resetPending())
+                if (captureInterrupted())
                     return;
                 // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
                 if (rle_buff[i + 1] != 0)
@@ -480,7 +499,7 @@ void LogicAnalyzer::captureMilli()
             // for( int i =  (rle_buff_p - rle_buff)-1;  i>=0 ; i--  ){
             for (int i = rle_fill - 1; i >= 0; i--)
             {
-                if (resetPending())
+                if (captureInterrupted())
                     return;
                 OLS_Port.write(rle_buff[i]);
             }
@@ -548,7 +567,7 @@ void LogicAnalyzer::captureMilli()
             else
                 for (int i = (j == filled_desc ? filled_sample_offset : filled_full_sample_offset); i >= 0; i--)
                 {
-                    if (resetPending())
+                    if (captureInterrupted())
                     {
                         digitalWrite(LED_PIN, LOW);
                         return;
