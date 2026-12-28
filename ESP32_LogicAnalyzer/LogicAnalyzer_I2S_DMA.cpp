@@ -19,9 +19,8 @@ bool LogicAnalyzer::start_dma_capture(void)
     s_state->dma_desc_triggered = 0;
 
     time_debug_indice_dma_p = 0;
-    time_debug_indice_rle_p = 0;
     for (int i = 0; i < time_debug_indice_lenght; i++)
-        time_debug_indice_dma[i] = time_debug_indice_rle[i] = 0;
+        time_debug_indice_dma[i] = 0;
 
     ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
     if (!i2s_conf_reset())
@@ -41,7 +40,7 @@ bool LogicAnalyzer::start_dma_capture(void)
     I2S0.int_ena.in_done = 1;
 
     ESP_LOGD(TAG, "DMA Tigger : 0x%X", trigger);
-    if (trigger || rleEnabled)
+    if (trigger)
     {
         stop_at_desc = -1;
         // Due waiting trigger, we continuously capturing, so we can't set rx_eof_num
@@ -105,9 +104,6 @@ void LogicAnalyzer::i2s_isr(void *arg)
         // else if(channels_to_read==2)
         //   dmabuff_compresser_ch2( (uint8_t*)s_state->dma_buf[ s_state->dma_desc_cur % s_state->dma_desc_count] );
 
-        if (time_debug_indice_rle_p < time_debug_indice_lenght)
-            time_debug_indice_rle[time_debug_indice_rle_p++] = xthal_get_ccount();
-
         // Serial_Debug_Port.printf("DMA INT Number %d Status 0x%xX\r\n", s_state->dma_desc_cur, I2S0.int_raw.val);
 
         if (trigger && (stop_at_desc == -1))
@@ -122,61 +118,15 @@ void LogicAnalyzer::i2s_isr(void *arg)
             if ((trigger_values & trigger_helper_1) || ((trigger ^ trigger_values) & ~trigger_helper_0))
             {
                 ESP_LOGD(TAG, "DMA Triggered at desc %d (%d)", s_state->dma_desc_triggered, s_state->dma_desc_triggered % s_state->dma_desc_count);
-                if (rleEnabled)
-                {
-                    if (channels_to_read == 1)
-                        fast_rle_block_encode_asm_8bit_ch1((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                    else if (channels_to_read == 2)
-                        fast_rle_block_encode_asm_8bit_ch2((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                    else
-                        fast_rle_block_encode_asm_16bit((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                }
-                else
-                {
-                    stop_at_desc = (s_state->dma_desc_cur + (readCount / (s_state->dma_buf_width / 2)) - 1) % s_state->dma_desc_count;
-                    ESP_LOGD(TAG, "DMA BREAK! Stop at desc %d", stop_at_desc);
+                stop_at_desc = (s_state->dma_desc_cur + (readCount / (s_state->dma_buf_width / 2)) - 1) % s_state->dma_desc_count;
+                ESP_LOGD(TAG, "DMA BREAK! Stop at desc %d", stop_at_desc);
 
-                    s_state->dma_desc_triggered = s_state->dma_desc_cur;
-                    I2S0.rx_eof_num = readCount / 2; //- s_state->dma_buf_width/4000; // Total capacity - desc capacity
-                    I2S0.int_ena.in_suc_eof = 1;
-                }
+                s_state->dma_desc_triggered = s_state->dma_desc_cur;
+                I2S0.rx_eof_num = readCount / 2; //- s_state->dma_buf_width/4000; // Total capacity - desc capacity
+                I2S0.int_ena.in_suc_eof = 1;
                 trigger = 0;
                 I2S0.int_clr.val = I2S0.int_raw.val;
             }
-        }
-        else if (rleEnabled)
-        {
-            ESP_LOGD(TAG, "Processing DMA Desc: %d (%d)\r\n", s_state->dma_desc_cur, s_state->dma_desc_cur % s_state->dma_desc_count);
-            // Serial_Debug_Port.printf("Processing DMA Desc: %d (%d)\r\n", s_state->dma_desc_cur,  s_state->dma_desc_cur % s_state->dma_desc_count);
-            // Serial_Debug_Port.printf(".");
-            if (rleEnabled)
-            {
-                if (channels_to_read == 1)
-                    fast_rle_block_encode_asm_8bit_ch1((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                else if (channels_to_read == 2)
-                    fast_rle_block_encode_asm_8bit_ch2((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                else
-                    fast_rle_block_encode_asm_16bit((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-
-                if (time_debug_indice_rle_p < time_debug_indice_lenght)
-                    time_debug_indice_rle[time_debug_indice_rle_p++] = xthal_get_ccount();
-            }
-
-            if ((RLE_BUFFER_SIZE - (rle_buff_p - rle_buff)) < 4000)
-            {
-                // break;
-                ESP_LOGD(TAG, "Break due rle_buff fill: %d\r\n", (RLE_BUFFER_SIZE - (rle_buff_p - rle_buff)));
-                I2S0.int_ena.in_suc_eof = 1;
-                esp_intr_disable(s_state->i2s_intr_handle);
-                i2s_conf_reset();
-                I2S0.conf.rx_start = 0;
-                s_state->dma_done = true;
-            }
-
-            // rle doesn't need to stop at rx eof
-            I2S0.int_clr.val = I2S0.int_raw.val;
-            s_state->dma_desc_cur++;
-            return;
         }
         s_state->dma_desc_cur++;
     }

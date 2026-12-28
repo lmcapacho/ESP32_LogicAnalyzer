@@ -150,21 +150,11 @@ private:
 
     i2s_parallel_buffer_desc_t bufdesc;
 
-    int8_t rle_process = -1;
-    uint8_t rle_buff[RLE_BUFFER_SIZE];
-    uint8_t *rle_buff_p;
-    uint8_t *rle_buff_end;
-    uint8_t rle_sample_counter;
-    uint32_t rle_total_sample_counter;
-    uint8_t rle_value_holder;
     i2s_parallel_state_t *i2s_state[2] = {NULL, NULL};
     logic_analyzer_state_t *s_state;
 
     uint32_t time_debug_indice_dma[10];
     uint16_t time_debug_indice_dma_p = 0;
-
-    uint32_t time_debug_indice_rle[10];
-    uint16_t time_debug_indice_rle_p = 0;
 
     uint16_t time_debug_indice_lenght = 10;
 
@@ -200,10 +190,6 @@ private:
     bool i2s_conf_reset();
     void i2s_parallel_setup(const i2s_parallel_config_t *cfg);
 
-    bool rle_init(void);
-    void fast_rle_block_encode_asm_8bit_ch1(uint8_t *dma_buffer, int sample_size);
-    void fast_rle_block_encode_asm_8bit_ch2(uint8_t *dma_buffer, int sample_size);
-    void fast_rle_block_encode_asm_16bit(uint8_t *dma_buffer, int sample_size);
 };
 
 uint16_t buff_process_trigger_1(uint16_t *buff, int size, bool printit = true);

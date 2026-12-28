@@ -11,7 +11,7 @@ A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP
 
 - Uses **ESP32 I2S DMA** and can capture speeds up to **20 MHz**.
 - Supports **8-bit** and **16-bit** operations.
-- **128,000 bytes** of DMA storage. Limit uncompressed captures to **64,000 samples**. I2S stores 16 bits per sample even when only one byte is sent.
+- **128,000 bytes** of DMA storage, **64,000 samples** with or without RLE. I2S stores 16 bits per sample even when only one byte is sent.
 - RLE compression supported.
 - Default OLS port is **UART0** at **921600 baud, 8N1**.
 - You can configure UART ports and high-speed baud rates for OLS communication by editing the definitions in LogicAnalyzerConfig.h.
@@ -77,7 +77,10 @@ Or from the GUI, connect the device and select **Openbench Logic Sniffer & SUMP 
 
 ![PulseView](/docs/images/connect_to_device_pulseview.png)
 
-RLE can be enabled in Device configuration dialog:
+RLE compresses the serial transfer after capture. Enable it in the Device
+configuration dialog. SUMP uses the highest transmitted bit for repeat
+counts, so CH15 (or CH7 with only the lower group enabled) is unavailable
+in RLE mode. Disable RLE to capture all 16 channels.
 
 ![RLE](/docs/images/RLE_enable.png)
 

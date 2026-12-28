@@ -21,32 +21,11 @@
   #define OLS_Port_Baud 921600
 #endif
 
-// ==========================
-// Compression configuration
-// ==========================
-
-/*
- * ALLOW_ZERO_RLE:
- * ---------------
- * ALLOW_ZERO_RLE 1 is Fast mode.
- *  Add RLE Count 0 to RLE stack for non repeated values and postpone the RLE processing so faster.
- *      8Bit Mode : ~28.4k clock per 4k block, captures 3000us while inspecting ~10Mhz clock at 20Mhz mode
- *      16Bit Mode : ~22.3k clock per 4k block, captures 1500us while inspecting ~10Mhz clock at 20Mhz mode
- * 
- * ALLOW_ZERO_RLE 0 is Slow mode.
- *  Just RAW RLE buffer. It doesn't add 0 count values for non-repeated RLE values and process flags on the fly, 
- *  so little slow but efficient.
- *      8Bit Mode : ~34.7k clock per 4k block, captures 4700us while inspecting ~10Mhz clock at 20Mhz mode
- *      16Bit Mode : ~30.3k clock per 4k block, captures 2400us while inspecting ~10Mhz clock at 20Mhz mode
- */
-#define ALLOW_ZERO_RLE 0
-
 // ==============================
 // Capture Settings
 // ==============================
 
 #define CAPTURE_SIZE      128000   // DMA bytes, two per uncompressed sample
-#define RLE_BUFFER_SIZE    96000   // buffer size for compressed data
 
 // ==============================
 // Pin Assignments

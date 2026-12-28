@@ -1,4 +1,5 @@
 #include "LogicAnalyzer.h"
+#include "SumpRle.h"
 
 // libsigrok 0.5.2 can start a new capture without sending RESET on Stop.
 // Leave the complete command queued for loop(), including its payload.
@@ -295,10 +296,9 @@ void LogicAnalyzer::captureMilli()
     Serial_Debug_Port.printf("Running on CORE #%d\r\n", xPortGetCoreID());
     Serial_Debug_Port.printf("Reading %d Samples\r\n", readCount);
 #endif
+    if (readCount > s_state->dma_sample_count)
+        readCount = s_state->dma_sample_count;
     digitalWrite(LED_PIN, HIGH);
-
-    ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
-    rle_init();
 
     if (!start_dma_capture())
     {
@@ -361,14 +361,6 @@ void LogicAnalyzer::captureMilli()
     {
         Serial_Debug_Port.printf("%u\t", time_debug_indice_dma[i] - time_debug_indice_dma[0]);
     }
-
-    Serial_Debug_Port.printf("\r\nRLE Times:");
-    for (int i = 0; i < time_debug_indice_lenght; i++)
-    {
-        Serial_Debug_Port.printf("%u\t", time_debug_indice_rle[i] - time_debug_indice_dma[0]);
-        // Serial_Debug_Port.printf( "%u\t", time_debug_indice_rle[i]-time_debug_indice_dma[0] );
-    }
-
     Serial_Debug_Port.printf("\r\nDone\r\n");
     Serial_Debug_Port.flush();
 #endif
@@ -408,144 +400,22 @@ void LogicAnalyzer::captureMilli()
 
     if (rleEnabled)
     {
-        ESP_LOGD(TAG, "RLE TX");
-        int rle_fill = (rle_buff_p - rle_buff);
-#ifdef _DEBUG_MODE_
-        Serial_Debug_Port.printf("RLE Buffer = %d bytes\r\n", rle_fill);
-#endif
-        uint32_t rle_sample_count = 0;
-        uint32_t rle_sample_req_count = 0;
-
-        for (int i = 0; i < rle_fill; i++)
+        SumpRle encoder(channels_to_read, [](const uint8_t *data, size_t len) {
+            OLS_Port.write(data, len);
+        });
+        for (int j = filled_desc; j >= 0; --j)
         {
-#if ALLOW_ZERO_RLE
-            if (i % 2 != 0)
-            {
-                rle_sample_count += rle_buff[i];
-                if (readCount > rle_sample_count)
-                    rle_sample_req_count = i;
-            }
-
-#else
-#endif
-        }
-#ifdef _DEBUG_MODE_
-        Serial_Debug_Port.printf("Total RLE Sample Count = %d\r\n", rle_sample_count);
-        Serial_Debug_Port.printf("Total RLE Sample Req Count = %d\r\n", rle_sample_req_count);
-#endif
-        /*
-            for(int i=0; i<32 ; i++){
-             Serial_Debug_Port.printf("Processing DMA Desc: %d", i);
-             fast_rle_block_encode_asm( (uint8_t*)s_state->dma_buf[i], s_state->dma_buf_width);
-             if( rle_buff_p-rle_buff > rle_size - 4000 )
-              break;
-             }
-        */
-
-        if (channels_to_read == 3)
-        {
-            int a = 0;
-#ifdef _DEBUG_MODE_
-            Serial_Debug_Port.printf("Debug RLE BUFF:");
-            for (int i = 0; i < 50; i++)
-            {
-                Serial_Debug_Port.printf("0x%X ", rle_buff[i]);
-            }
-            Serial_Debug_Port.printf("\r\n");
-#endif
-
-#if ALLOW_ZERO_RLE
-            for (int i = rle_fill - 4; i >= 0; i -= 4)
+            const size_t index = (j + s_state->dma_desc_triggered) % s_state->dma_desc_count;
+            const dma_elem_t *block = s_state->dma_buf[index];
+            for (int i = j == filled_desc ? filled_sample_offset : filled_full_sample_offset; i >= 0; --i)
             {
                 if (captureInterrupted())
                     return;
-                // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
-                // if( rle_buff[i+1] !=0 )
-
-                OLS_Port.write(rle_buff[i + 2] | 0x00); // Count sent first
-                OLS_Port.write(rle_buff[i + 3] | 0x80); // Count sent later
-                OLS_Port.write(rle_buff[i + 0] & 0xFF); // Value sent first
-                OLS_Port.write(rle_buff[i + 1] & 0x7F); // Value sent later
+                encoder.add(block[i].val2);
+                encoder.add(block[i].val1);
             }
-#else
-            for (int i = rle_fill - 2; i >= 0; i -= 2)
-            {
-                if (captureInterrupted())
-                    return;
-                OLS_Port.write(rle_buff[i]);
-                OLS_Port.write(rle_buff[i + 1]);
-            }
-
-#endif
         }
-
-        else
-        {
-// The buffer need to send from end to start due OLS protocol...
-#if ALLOW_ZERO_RLE
-            // for( int i =  0 ;  i < readCount - rle_sample_req_count ; i++  )
-            //   OLS_Port.write( 0 );
-
-            for (int i = rle_fill - 2; i >= 0; i -= 2)
-            {
-                if (captureInterrupted())
-                    return;
-                // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
-                if (rle_buff[i + 1] != 0)
-                    OLS_Port.write(rle_buff[i + 1] | 0x80); // Count sent first
-                OLS_Port.write(rle_buff[i + 0] & 0x7F);     // Value sent later
-            }
-#else
-            // for( int i =  (rle_buff_p - rle_buff)-1;  i>=0 ; i--  ){
-            for (int i = rle_fill - 1; i >= 0; i--)
-            {
-                if (captureInterrupted())
-                    return;
-                OLS_Port.write(rle_buff[i]);
-            }
-
-#endif
-        }
-
-        /*
-
-            for( int i = 0  ;  i < 200  ; i++  )
-             OLS_Port.write( 8 );
-
-            for( int i = s_state->dma_buf_width ;  i > 0   ; i-=4  ){
-               //OLS_Port.write( *(((uint8_t*)s_state->dma_buf[0])+i) & 0x7F );
-               uint8_t *crx = (uint8_t*)s_state->dma_buf[0];
-               OLS_Port.write( *(crx+i+0) );
-               OLS_Port.write( *(crx+i+2) );
-             }
-        */
-        /*
-        for( int i = (rle_buff_p - rle_buff)-2; i > 0  ; i-=2  ){
-          OLS_Port.write( rle_buff[i+1] -1 | 0x80 ) ;
-          OLS_Port.write( rle_buff[i+0] & 0x7F ) ;
-          }
-          */
-        /*
-        for( int i = 0  ;  i < 200  ; i++  )
-         OLS_Port.write( 8 );
-
-
-        for ( int i =  filled_sample_full_offset ; i >= 0 ; i-- ) {
-            cur = s_state->dma_buf[0][i];
-            if (channels_to_read == 1) {
-              OLS_Port.write(cur.sample2);
-              OLS_Port.write(cur.sample1);
-            }
-            }
-        */
-
-        /*
-        int x0 = readCount - (rle_buff_p-rle_buff)/2;
-        for( int i = 0; i < x0 ; i+=2 ){
-          OLS_Port.write( ((i/2)%2 ) | 0x80 );
-          OLS_Port.write( (i/2)%2 );
-        }
-    */
+        encoder.finish();
     }
     else
     {
