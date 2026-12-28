@@ -5,6 +5,8 @@
 
 A 16-channel [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP_protocol) logic analyzer for PulseView. Supports the classic ESP32 and, experimentally, the ESP32-S3 DevKitC-1.
 
+Looking for the last stable version for the **classic ESP32 only**, before ESP32-S3 support was added? See [v1.0.0](https://github.com/lmcapacho/ESP32_LogicAnalyzer/releases/tag/v1.0.0) or [download the source ZIP](https://github.com/lmcapacho/ESP32_LogicAnalyzer/archive/refs/tags/v1.0.0.zip).
+
 <img src="/docs/images/ESP32_LogicAnalyzer_in_PulseView.png" alt="PulseView" style="width: 80%;" />
 
 ## Specifications
