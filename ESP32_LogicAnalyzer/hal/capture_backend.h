@@ -10,7 +10,7 @@ namespace capture_backend {
 struct Hooks {
     esp_err_t (*allocate_state)(void *ctx, int raw_byte_size);
     void (*configure_bus)(void *ctx, const capture_config_t *cfg);
-    void (*arm_capture)(void *ctx);
+    bool (*arm_capture)(void *ctx);
 };
 
 struct InitConfig {
@@ -29,6 +29,6 @@ struct Result {
 
 bool init(const InitConfig &cfg);
 void set_sample_rate(uint32_t sample_rate_hz);
-Result capture(void *ctx, uint32_t timeout_ms);
+Result capture(void *ctx, uint32_t divider, bool (*cancelled)());
 
 } // namespace capture_backend

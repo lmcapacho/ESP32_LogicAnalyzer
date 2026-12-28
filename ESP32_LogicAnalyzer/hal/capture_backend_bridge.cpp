@@ -83,11 +83,9 @@ void i2s_parallel_setup(const capture_config_t *cfg)
     s_legacy_ops.i2s_parallel_setup(s_legacy_ctx, cfg);
 }
 
-void start_dma_capture()
+bool start_dma_capture()
 {
-    if (!s_legacy_ops.start_dma_capture)
-        return;
-    s_legacy_ops.start_dma_capture(s_legacy_ctx);
+    return s_legacy_ops.start_dma_capture && s_legacy_ops.start_dma_capture(s_legacy_ctx);
 }
 
 logic_analyzer_state_t *get_logic_state(void *ctx)

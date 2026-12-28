@@ -2,7 +2,7 @@
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 
-void LogicAnalyzer::esp32_start_dma_capture(void) {}
+bool LogicAnalyzer::esp32_start_dma_capture(void) { return false; }
 
 void LogicAnalyzer::esp32_capture_isr(void *arg)
 {
@@ -17,7 +17,6 @@ esp_err_t LogicAnalyzer::esp32_dma_desc_init(int raw_byte_size)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-void LogicAnalyzer::esp32_capture_conf_reset() {}
 
 void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
 {

@@ -326,7 +326,7 @@ bool configure(const capture_config_t *cfg, logic_analyzer_state_t *state)
     return s_s3.dma_ready;
 }
 
-Result capture(size_t samples, uint32_t timeout_ms)
+Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)())
 {
     const size_t capture_bytes = samples * sizeof(uint16_t);
     if (!s_s3.dma_ready || !s_sample_rate_hz || !capture_bytes || samples > 65536 ||
@@ -338,8 +338,13 @@ Result capture(size_t samples, uint32_t timeout_ms)
     const unsigned long start_ms = millis();
     const volatile auto &last = s_s3.dma_desc[active_desc - 1];
     while ((last.dw0.owner || !in.int_raw.in_suc_eof) &&
-           !in.int_raw.in_dscr_err && millis() - start_ms < timeout_ms)
+           !in.int_raw.in_dscr_err && millis() - start_ms < timeout_ms) {
+        if (cancelled()) {
+            stop();
+            return Result{false, 0};
+        }
         delay(1);
+    }
 
     const bool descriptor_error = in.int_raw.in_dscr_err;
     s_s3.eof_count = in.int_raw.in_suc_eof;

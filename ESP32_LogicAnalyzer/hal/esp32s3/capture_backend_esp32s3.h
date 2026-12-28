@@ -24,7 +24,7 @@ void set_sample_rate(uint32_t sample_rate_hz);
 void start();
 void stop();
 bool configure(const capture_config_t *cfg, logic_analyzer_state_t *state);
-Result capture(size_t samples, uint32_t timeout_ms);
+Result capture(size_t samples, uint32_t timeout_ms, bool (*cancelled)());
 DebugSnapshot debug_snapshot();
 
 } // namespace capture_backend_esp32s3

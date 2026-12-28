@@ -3,11 +3,12 @@
 
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "driver/periph_ctrl.h"
+#include "capture_backend_esp32.h"
 #include "../esp_soc_compat.h"
 
 extern void IRAM_ATTR esp32_capture_isr_wrapper(void *arg);
 
-void LogicAnalyzer::esp32_start_dma_capture(void)
+bool LogicAnalyzer::esp32_start_dma_capture(void)
 {
     s_state->dma_done = false;
     s_state->dma_desc_cur = 0;
@@ -16,22 +17,28 @@ void LogicAnalyzer::esp32_start_dma_capture(void)
     s_state->dma_desc_triggered = 0;
 
     time_debug_indice_dma_p = 0;
-    time_debug_indice_rle_p = 0;
     for (int i = 0; i < time_debug_indice_lenght; i++)
-        time_debug_indice_dma[i] = time_debug_indice_rle[i] = 0;
+        time_debug_indice_dma[i] = 0;
 
     ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
-    esp32_capture_conf_reset();
+    if (!capture_backend_esp32::reset())
+        return false;
 
-    I2S0.in_link.addr = (uint32_t)&s_state->dma_desc[0];
-    I2S0.in_link.start = 1;
-    I2S0.int_clr.val = I2S0.int_raw.val;
+    // Reclaim partially filled descriptors before restarting the link.
+    for (size_t i = 0; i < s_state->dma_desc_count; ++i)
+    {
+        lldesc_t &desc = s_state->dma_desc[i];
+        memset(s_state->dma_buf[i], 0, desc.size);
+        desc.length = 0;
+        desc.eof = 0;
+        desc.owner = 1;
+    }
 
     I2S0.int_ena.val = 0;
     I2S0.int_ena.in_done = 1;
 
     ESP_LOGD(TAG, "DMA Tigger : 0x%X", trigger);
-    if (trigger || rleEnabled)
+    if (trigger)
     {
         stop_at_desc = -1;
         // Due waiting trigger, we continuously capturing, so we can't set rx_eof_num
@@ -54,15 +61,15 @@ void LogicAnalyzer::esp32_start_dma_capture(void)
         pd->qe.stqe_next = 0x0;
     }
 
-    // clear dma buffers
-    for (int i = 0; i < s_state->dma_desc_count; ++i)
-        memset(s_state->dma_buf[i], 0, s_state->dma_desc[i].length);
+    I2S0.in_link.stop = 0;
+    I2S0.in_link.addr = (uint32_t)&s_state->dma_desc[0];
+    I2S0.int_clr.val = I2S0.int_raw.val;
+    I2S0.in_link.start = 1;
 
     // Enable the Interrupt
     ESP_ERROR_CHECK(esp_intr_enable(s_state->i2s_intr_handle));
 
-    // taskENTER_CRITICAL(&myMutex);
-    // I2S0.conf.rx_start = 1;
+    return true;
 }
 
 void LogicAnalyzer::esp32_capture_isr(void *arg)
@@ -95,9 +102,6 @@ void LogicAnalyzer::esp32_capture_isr(void *arg)
         // else if(channels_to_read==2)
         //   dmabuff_compresser_ch2( (uint8_t*)s_state->dma_buf[ s_state->dma_desc_cur % s_state->dma_desc_count] );
 
-        if (time_debug_indice_dma_p < time_debug_indice_lenght)
-            time_debug_indice_rle[time_debug_indice_rle_p++] = xthal_get_ccount();
-
         // Serial_Debug_Port.printf("DMA INT Number %d Status 0x%xX\r\n", s_state->dma_desc_cur, I2S0.int_raw.val);
 
         if (trigger && (stop_at_desc == -1))
@@ -112,61 +116,15 @@ void LogicAnalyzer::esp32_capture_isr(void *arg)
             if ((trigger_values & trigger_helper_1) || ((trigger ^ trigger_values) & ~trigger_helper_0))
             {
                 ESP_LOGD(TAG, "DMA Triggered at desc %d (%d)", s_state->dma_desc_triggered, s_state->dma_desc_triggered % s_state->dma_desc_count);
-                if (rleEnabled)
-                {
-                    if (channels_to_read == 1)
-                        fast_rle_block_encode_asm_8bit_ch1((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                    else if (channels_to_read == 2)
-                        fast_rle_block_encode_asm_8bit_ch2((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                    else
-                        fast_rle_block_encode_asm_16bit((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                }
-                else
-                {
-                    stop_at_desc = (s_state->dma_desc_cur + (readCount / (s_state->dma_buf_width / 2)) - 1) % s_state->dma_desc_count;
-                    ESP_LOGD(TAG, "DMA BREAK! Stop at desc %d", stop_at_desc);
+                stop_at_desc = (s_state->dma_desc_cur + (readCount / (s_state->dma_buf_width / 2)) - 1) % s_state->dma_desc_count;
+                ESP_LOGD(TAG, "DMA BREAK! Stop at desc %d", stop_at_desc);
 
-                    s_state->dma_desc_triggered = s_state->dma_desc_cur;
-                    I2S0.rx_eof_num = readCount / 2; //- s_state->dma_buf_width/4000; // Total capacity - desc capacity
-                    I2S0.int_ena.in_suc_eof = 1;
-                }
+                s_state->dma_desc_triggered = s_state->dma_desc_cur;
+                I2S0.rx_eof_num = readCount / 2; //- s_state->dma_buf_width/4000; // Total capacity - desc capacity
+                I2S0.int_ena.in_suc_eof = 1;
                 trigger = 0;
                 I2S0.int_clr.val = I2S0.int_raw.val;
             }
-        }
-        else if (rleEnabled)
-        {
-            ESP_LOGD(TAG, "Processing DMA Desc: %d (%d)\r\n", s_state->dma_desc_cur, s_state->dma_desc_cur % s_state->dma_desc_count);
-            // Serial_Debug_Port.printf("Processing DMA Desc: %d (%d)\r\n", s_state->dma_desc_cur,  s_state->dma_desc_cur % s_state->dma_desc_count);
-            // Serial_Debug_Port.printf(".");
-            if (rleEnabled)
-            {
-                if (channels_to_read == 1)
-                    fast_rle_block_encode_asm_8bit_ch1((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                else if (channels_to_read == 2)
-                    fast_rle_block_encode_asm_8bit_ch2((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-                else
-                    fast_rle_block_encode_asm_16bit((uint8_t *)s_state->dma_buf[s_state->dma_desc_cur % s_state->dma_desc_count], s_state->dma_buf_width);
-
-                if (time_debug_indice_rle_p < time_debug_indice_lenght)
-                    time_debug_indice_rle[time_debug_indice_rle_p++] = xthal_get_ccount();
-            }
-
-            if ((RLE_BUFFER_SIZE - (rle_buff_p - rle_buff)) < 4000)
-            {
-                // break;
-                ESP_LOGD(TAG, "Break due rle_buff fill: %d\r\n", (RLE_BUFFER_SIZE - (rle_buff_p - rle_buff)));
-                I2S0.int_ena.in_suc_eof = 1;
-                esp_intr_disable(s_state->i2s_intr_handle);
-                esp32_capture_conf_reset();
-                I2S0.conf.rx_start = 0;
-                s_state->dma_done = true;
-            }
-
-            // rle doesn't need to stop at rx eof
-            I2S0.int_clr.val = I2S0.int_raw.val;
-            s_state->dma_desc_cur++;
-            return;
         }
         s_state->dma_desc_cur++;
     }
@@ -188,7 +146,7 @@ void LogicAnalyzer::esp32_capture_isr(void *arg)
 
             // s_state->dma_desc_cur=0;
             esp_intr_disable(s_state->i2s_intr_handle);
-            esp32_capture_conf_reset();
+            capture_backend_esp32::reset();
             I2S0.conf.rx_start = 0;
             s_state->dma_done = true;
         }
@@ -224,7 +182,7 @@ esp_err_t LogicAnalyzer::esp32_dma_desc_init(int raw_byte_size)
     return err;
 }
 
-void LogicAnalyzer::esp32_capture_conf_reset()
+bool capture_backend_esp32::reset()
 {
     // Toggle some reset bits in LC_CONF register
     I2S0.lc_conf.in_rst = 1;
@@ -243,9 +201,11 @@ void LogicAnalyzer::esp32_capture_conf_reset()
     I2S0.conf.tx_reset = 0;
     I2S0.conf.tx_fifo_reset = 1;
     I2S0.conf.tx_fifo_reset = 0;
-    while (I2S0.state.rx_fifo_reset_back)
-    {
-    }
+    // Also called from the ISR: never spin indefinitely on a stuck FIFO.
+    for (unsigned i = 0; i < 10000; ++i)
+        if (!I2S0.state.rx_fifo_reset_back)
+            return true;
+    return false;
 }
 
 void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
@@ -291,7 +251,7 @@ void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
     // Initialize I2S dev
     //  Toggle some reset bits in LC_CONF register
     //  Toggle some reset bits in CONF register
-    esp32_capture_conf_reset();
+    capture_backend_esp32::reset();
 
     I2S0.conf.rx_slave_mod = 1; // Enable slave mode (sampling clock is external)
     I2S0.conf2.val = 0;         // Enable LCD mode
@@ -356,7 +316,7 @@ void LogicAnalyzer::esp32_parallel_setup(const capture_config_t *cfg)
     s_state->dma_received_count = 0;
     s_state->dma_filtered_count = 0;
     // esp_intr_disable(s_state->i2s_intr_handle);
-    //  esp32_capture_conf_reset();
+    //  capture_backend_esp32::reset();
 
     ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
     I2S0.rx_eof_num = s_state->dma_sample_count;

@@ -115,9 +115,9 @@ typedef struct logic_analyzer_state_t
 {
     lldesc_t *dma_desc;
     capture_dma_elem_t **dma_buf;
-    bool dma_done;
+    volatile bool dma_done;
     size_t dma_desc_count;
-    size_t dma_desc_cur;
+    volatile size_t dma_desc_cur;
     int dma_desc_triggered;
     size_t dma_received_count;
     size_t dma_filtered_count;
@@ -156,22 +156,12 @@ private:
 
     capture_buffer_desc_t bufdesc;
 
-    int8_t rle_process = -1;
-    uint8_t rle_buff[RLE_BUFFER_SIZE];
-    uint8_t *rle_buff_p;
-    uint8_t *rle_buff_end;
-    uint8_t rle_sample_counter;
-    uint32_t rle_total_sample_counter;
-    uint8_t rle_value_holder;
     capture_bus_state_t *i2s_state[2] = {NULL, NULL};
-    logic_analyzer_state_t *s_state;
+    logic_analyzer_state_t *s_state = nullptr;
     bool capture_backend_ready = true;
 
     uint32_t time_debug_indice_dma[10];
     uint16_t time_debug_indice_dma_p = 0;
-
-    uint32_t time_debug_indice_rle[10];
-    uint16_t time_debug_indice_rle_p = 0;
 
     uint16_t time_debug_indice_lenght = 10;
 
@@ -198,22 +188,17 @@ private:
     
     void dma_desc_deinit();
     esp_err_t esp32_dma_desc_init(int raw_byte_size);
-    void esp32_start_dma_capture(void);
+    bool esp32_start_dma_capture(void);
     void dma_serializer(capture_dma_elem_t *dma_buffer);
     void dmabuff_compresser_ch1(uint8_t *dma_buffer);
     void dmabuff_compresser_ch2(uint8_t *dma_buffer);
 
-    void esp32_capture_conf_reset();
     void esp32_parallel_setup(const capture_config_t *cfg);
 
     static esp_err_t hal_esp32_dma_desc_init_bridge(void *ctx, int raw_byte_size);
     static void hal_esp32_parallel_setup_bridge(void *ctx, const capture_config_t *cfg);
-    static void hal_esp32_start_capture_bridge(void *ctx);
+    static bool hal_esp32_start_capture_bridge(void *ctx);
 
-    bool rle_init(void);
-    void fast_rle_block_encode_asm_8bit_ch1(uint8_t *dma_buffer, int sample_size);
-    void fast_rle_block_encode_asm_8bit_ch2(uint8_t *dma_buffer, int sample_size);
-    void fast_rle_block_encode_asm_16bit(uint8_t *dma_buffer, int sample_size);
 };
 
 uint16_t buff_process_trigger_1(uint16_t *buff, int size, bool printit = true);

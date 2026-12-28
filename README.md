@@ -11,9 +11,9 @@ A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP
 
 - Uses **ESP32 I2S DMA** and can capture speeds up to **20 MHz**.
 - Supports **8-bit** and **16-bit** operations.
-- Maximum **128k** samples (even in 8-bit capturing mode).
+- **128,000 bytes** of DMA storage, **64,000 samples** with or without RLE. I2S stores 16 bits per sample even when only one byte is sent.
 - RLE compression supported.
-- Default OLS port is **UART0** with a default baud rate of **912600**.
+- Default OLS port is **UART0** at **921600 baud, 8N1**.
 - You can configure UART ports and high-speed baud rates for OLS communication by editing the definitions in LogicAnalyzerConfig.h.
 
 ### Supported Environments
@@ -38,6 +38,24 @@ A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP
 2. Open the project folder in PlatformIO.
 3. Build the project and flash it to your ESP32.
 
+From the repository root, use `pio run -e esp32dev` to build or
+`pio run -e esp32dev -t upload` to flash. If Python dependencies fail to
+install on your host, use an isolated PlatformIO environment (tested with
+Core 6.2.0 and Python 3.12.3) or Arduino CLI. PulseView does not need
+PlatformIO or a Python helper to communicate with the firmware.
+
+#### Arduino CLI
+
+With Arduino CLI installed, run from the repository root. Replace
+`/dev/ttyUSB0` with your board's port.
+
+```bash
+arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core install esp32:esp32@3.3.12 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli compile --fqbn esp32:esp32:esp32:DebugLevel=none ESP32_LogicAnalyzer
+arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32:DebugLevel=none ESP32_LogicAnalyzer
+```
+
 #### Arduino IDE
 
 1. Install the **ESP32 board support** via the Boards Manager (`esp32 by Espressif Systems`).
@@ -50,19 +68,41 @@ A [SUMP](http://dangerousprototypes.com/docs/The_Logic_Sniffer%27s_extended_SUMP
 
 ### PulseView
 
-Open PulseView with:
+Connect **GPIO22 to GPIO23** for the sample clock. Close any serial monitor
+and open PulseView with:
 ```bash
-pulseview -D -d ols:conn=/dev/ttyUSB0::serialcomm=921600/8n1
+pulseview -D -d ols:conn=/dev/ttyUSB0:serialcomm=921600/8n1
 ```
 Or from the GUI, connect the device and select **Openbench Logic Sniffer & SUMP compatibles (ols)**.
 
 ![PulseView](/docs/images/connect_to_device_pulseview.png)
 
-RLE can be enabled in Device configuration dialog:
+RLE compresses the serial transfer after capture. Enable it in the Device
+configuration dialog. SUMP uses the highest transmitted bit for repeat
+counts, so CH15 (or CH7 with only the lower group enabled) is unavailable
+in RLE mode. Disable RLE to capture all 16 channels.
 
 ![RLE](/docs/images/RLE_enable.png)
 
 For more details, see the [PulseView documentation](https://sigrok.org/wiki/PulseView).
+
+### Troubleshooting
+
+- **Device not detected:** Check the port, baud rate and debug level. The
+  SUMP query (`0x02`) expects `1ALS`, not boot messages. On some boards,
+  opening the port toggles [DTR/RTS and resets the ESP32](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html).
+  Firmware cannot answer during reset. If your board provides an auto-reset
+  jumper, disable auto-reset for capture and restore it for flashing.
+- **Detected but no samples:** Check the clock jumper. Try 1,000 samples at
+  1 MHz with triggers and RLE disabled. If DMA stops progressing, the
+  firmware abandons the capture without sending fabricated samples.
+  Stop the acquisition in PulseView, restore the clock and start again.
+- **Waiting for a trigger:** While DMA is advancing, the analyzer keeps
+  waiting. A SUMP reset (`0x00`) cancels acquisition or transmission
+  without rebooting the board. The OLS driver in libsigrok 0.5.2 does not
+  send reset on Stop. The LED can stay on until the next capture command
+  or trigger. Keep the trigger input stable until you restart acquisition
+  so the old capture cannot send data after PulseView has stopped listening.
 
 ## Connections
 

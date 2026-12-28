@@ -64,7 +64,7 @@ void set_sample_rate(uint32_t sample_rate_hz)
 #endif
 }
 
-Result capture(void *ctx, uint32_t timeout_ms)
+Result capture(void *ctx, uint32_t divider, bool (*cancelled)())
 {
     logic_analyzer_state_t *state = capture_backend_bridge::get_logic_state(ctx);
     if (!state)
@@ -72,23 +72,43 @@ Result capture(void *ctx, uint32_t timeout_ms)
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     const Result result = [&]() {
-        const auto native = capture_backend_esp32s3::capture(capture_backend_bridge::get_capture_byte_count(ctx), timeout_ms);
+        const auto samples = capture_backend_bridge::get_capture_byte_count(ctx);
+        const uint32_t timeout_ms = 2000 + uint64_t(samples) * (divider + 1) / 100000;
+        const auto native = capture_backend_esp32s3::capture(samples, timeout_ms, cancelled);
         state->dma_done = native.done;
         state->dma_desc_cur = native.completed_desc_count;
         return Result{native.done, native.completed_desc_count};
     }();
     return result;
 #else
-    capture_backend_bridge::start_dma_capture();
+    if (!capture_backend_bridge::start_dma_capture())
+        return Result{false, 0};
     capture_backend_bridge::start();
     yield();
     I2S0.conf.rx_start = 1;
     delay(100);
 
+    // Wait indefinitely for a trigger while descriptors keep arriving.
+    const uint32_t stallMs = 1000 + 2ULL * state->dma_val_per_desc * (divider + 1) / 100000;
+    size_t completed = state->dma_desc_cur;
+    uint32_t lastProgress = millis();
     while (!state->dma_done)
-        delay(100);
+    {
+        const size_t current = state->dma_desc_cur;
+        if (current != completed)
+        {
+            completed = current;
+            lastProgress = millis();
+        }
+        if (cancelled() || (millis() - lastProgress >= stallMs && !state->dma_done))
+        {
+            esp_intr_disable(state->i2s_intr_handle);
+            capture_backend_bridge::stop();
+            return Result{false, 0};
+        }
+        delay(1);
+    }
 
-    capture_backend_bridge::stop();
     return Result{state->dma_done, state->dma_desc_cur};
 #endif
 }

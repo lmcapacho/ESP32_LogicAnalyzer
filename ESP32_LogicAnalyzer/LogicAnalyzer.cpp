@@ -1,4 +1,5 @@
 #include "LogicAnalyzer.h"
+#include "SumpRle.h"
 #include "hal/capture_backend_bridge.h"
 #include "hal/capture_backend.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -49,9 +50,34 @@ void LogicAnalyzer::hal_esp32_parallel_setup_bridge(void *ctx, const capture_con
     static_cast<LogicAnalyzer *>(ctx)->esp32_parallel_setup(cfg);
 }
 
-void LogicAnalyzer::hal_esp32_start_capture_bridge(void *ctx)
+bool LogicAnalyzer::hal_esp32_start_capture_bridge(void *ctx)
 {
-    static_cast<LogicAnalyzer *>(ctx)->esp32_start_dma_capture();
+    return static_cast<LogicAnalyzer *>(ctx)->esp32_start_dma_capture();
+}
+
+// libsigrok 0.5.2 can start a new capture without sending RESET on Stop.
+// Leave the complete command queued for loop(), including its payload.
+static bool captureInterrupted()
+{
+    if (!OLS_Port.available())
+        return false;
+
+    switch (OLS_Port.peek())
+    {
+    case SUMP_RESET:
+    case SUMP_QUERY:
+    case SUMP_GET_METADATA:
+    case SUMP_ARM:
+    case SUMP_TRIGGER_MASK_CH_A:
+    case SUMP_TRIGGER_VALUES_CH_A:
+    case SUMP_TRIGGER_CONFIG_CH_A:
+    case SUMP_SET_DIVIDER:
+    case SUMP_SET_READ_DELAY_COUNT:
+    case SUMP_SET_FLAGS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 void LogicAnalyzer::begin()
@@ -108,7 +134,7 @@ void LogicAnalyzer::begin()
     cfg.gpio_bus[14] = CH14_PIN;
     cfg.gpio_bus[15] = CH15_PIN;
     cfg.gpio_clk_out = CLK_OUT;
-    cfg.gpio_clk_in = CLK_OUT;
+    cfg.gpio_clk_in = CLK_IN;
 
     // GPIO 20,24,28,29,30,31 results bootloop
 
@@ -149,6 +175,15 @@ void LogicAnalyzer::handleCommand(int cmdByte)
     switch (cmdByte)
     {
     case SUMP_RESET:
+        trigger = 0;
+        trigger_values = 0;
+        stop_at_desc = -1;
+        readCount = s_state ? s_state->dma_sample_count : 0;
+        delayCount = 0;
+        channels_to_read = 3;
+        rleEnabled = false;
+        // Preserve the configured clock and its divider until SET_DIVIDER.
+        digitalWrite(LED_PIN, LOW);
         break;
     case SUMP_QUERY:
         OLS_Port.print(F("1ALS"));
@@ -343,17 +378,11 @@ void LogicAnalyzer::captureMilli()
     Serial_Debug_Port.printf("Triger Values 0x%X\r\n", trigger_values);
     Serial_Debug_Port.printf("Triger        0x%X\r\n", trigger);
 #endif
-    digitalWrite(LED_PIN, HIGH);
-
-
-    ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
-    rle_init();
-
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
     if (readCount > s_state->dma_sample_count)
         readCount = s_state->dma_sample_count;
-#endif
-    const auto capture_result = capture_backend::capture(this, 2000);
+    digitalWrite(LED_PIN, HIGH);
+
+    const auto capture_result = capture_backend::capture(this, divider, captureInterrupted);
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(_DEBUG_MODE_)
     const auto snap = capture_backend_esp32s3::debug_snapshot();
     if (capture_result.done && readCount >= 4 && s_state && s_state->dma_buf && s_state->dma_buf[0])
@@ -385,9 +414,9 @@ void LogicAnalyzer::captureMilli()
 #endif
 
     digitalWrite(LED_PIN, LOW);
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-    if (!capture_result.done)
+    if (!capture_result.done || captureInterrupted())
         return;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
     if (!rleEnabled) {
         uint8_t packet[512];
         size_t used = 0;
@@ -399,6 +428,7 @@ void LogicAnalyzer::captureMilli()
             if (channels_to_read & 1) packet[used++] = p.sample2;
             if (channels_to_read & 2) packet[used++] = p.unused2;
             if (used == sizeof(packet) || !i) {
+                if (captureInterrupted()) return;
                 size_t sent = 0;
                 while (sent < used) {
                     size_t n = OLS_Port.write(packet + sent, used - sent);
@@ -432,14 +462,6 @@ void LogicAnalyzer::captureMilli()
     {
         Serial_Debug_Port.printf("%u\t", time_debug_indice_dma[i] - time_debug_indice_dma[0]);
     }
-
-    Serial_Debug_Port.printf("\r\nRLE Times:");
-    for (int i = 0; i < time_debug_indice_lenght; i++)
-    {
-        Serial_Debug_Port.printf("%u\t", time_debug_indice_rle[i] - time_debug_indice_dma[0]);
-        // Serial_Debug_Port.printf( "%u\t", time_debug_indice_rle[i]-time_debug_indice_dma[0] );
-    }
-
     Serial_Debug_Port.printf("\r\nDone\r\n");
     Serial_Debug_Port.flush();
 #endif
@@ -479,136 +501,28 @@ void LogicAnalyzer::captureMilli()
 
     if (rleEnabled)
     {
-        ESP_LOGD(TAG, "RLE TX");
-        int rle_fill = (rle_buff_p - rle_buff);
-#ifdef _DEBUG_MODE_
-        Serial_Debug_Port.printf("RLE Buffer = %d bytes\r\n", rle_fill);
-#endif
-        uint32_t rle_sample_count = 0;
-        uint32_t rle_sample_req_count = 0;
-
-        for (int i = 0; i < rle_fill; i++)
+        SumpRle encoder(channels_to_read, [](const uint8_t *data, size_t len) {
+            OLS_Port.write(data, len);
+        });
+        for (int j = filled_desc; j >= 0; --j)
         {
-#if ALLOW_ZERO_RLE
-            if (i % 2 != 0)
+            const size_t index = (j + s_state->dma_desc_triggered) % s_state->dma_desc_count;
+            const capture_dma_elem_t *block = s_state->dma_buf[index];
+            for (int i = j == filled_desc ? filled_sample_offset : filled_full_sample_offset; i >= 0; --i)
             {
-                rle_sample_count += rle_buff[i];
-                if (readCount > rle_sample_count)
-                    rle_sample_req_count = i;
-            }
-
+                if (captureInterrupted())
+                    return;
+                // S3 GDMA stores samples in time order; classic I2S swaps each pair.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+                encoder.add(block[i].val1);
+                encoder.add(block[i].val2);
 #else
+                encoder.add(block[i].val2);
+                encoder.add(block[i].val1);
 #endif
+            }
         }
-#ifdef _DEBUG_MODE_
-        Serial_Debug_Port.printf("Total RLE Sample Count = %d\r\n", rle_sample_count);
-        Serial_Debug_Port.printf("Total RLE Sample Req Count = %d\r\n", rle_sample_req_count);
-#endif
-        /*
-            for(int i=0; i<32 ; i++){
-             Serial_Debug_Port.printf("Processing DMA Desc: %d", i);
-             fast_rle_block_encode_asm( (uint8_t*)s_state->dma_buf[i], s_state->dma_buf_width);
-             if( rle_buff_p-rle_buff > rle_size - 4000 )
-              break;
-             }
-        */
-
-        if (channels_to_read == 3)
-        {
-            int a = 0;
-#ifdef _DEBUG_MODE_
-            Serial_Debug_Port.printf("Debug RLE BUFF:");
-            for (int i = 0; i < 50; i++)
-            {
-                Serial_Debug_Port.printf("0x%X ", rle_buff[i]);
-            }
-            Serial_Debug_Port.printf("\r\n");
-#endif
-
-#if ALLOW_ZERO_RLE
-            for (int i = rle_fill - 4; i >= 0; i -= 4)
-            {
-                // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
-                // if( rle_buff[i+1] !=0 )
-
-                OLS_Port.write(rle_buff[i + 2] | 0x00); // Count sent first
-                OLS_Port.write(rle_buff[i + 3] | 0x80); // Count sent later
-                OLS_Port.write(rle_buff[i + 0] & 0xFF); // Value sent first
-                OLS_Port.write(rle_buff[i + 1] & 0x7F); // Value sent later
-            }
-#else
-            for (int i = rle_fill - 2; i >= 0; i -= 2)
-            {
-                OLS_Port.write(rle_buff[i]);
-                OLS_Port.write(rle_buff[i + 1]);
-            }
-
-#endif
-        }
-
-        else
-        {
-// The buffer need to send from end to start due OLS protocol...
-#if ALLOW_ZERO_RLE
-            // for( int i =  0 ;  i < readCount - rle_sample_req_count ; i++  )
-            //   OLS_Port.write( 0 );
-
-            for (int i = rle_fill - 2; i >= 0; i -= 2)
-            {
-                // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
-                if (rle_buff[i + 1] != 0)
-                    OLS_Port.write(rle_buff[i + 1] | 0x80); // Count sent first
-                OLS_Port.write(rle_buff[i + 0] & 0x7F);     // Value sent later
-            }
-#else
-            // for( int i =  (rle_buff_p - rle_buff)-1;  i>=0 ; i--  ){
-            for (int i = rle_fill - 1; i >= 0; i--)
-            {
-                OLS_Port.write(rle_buff[i]);
-            }
-
-#endif
-        }
-
-        /*
-
-            for( int i = 0  ;  i < 200  ; i++  )
-             OLS_Port.write( 8 );
-
-            for( int i = s_state->dma_buf_width ;  i > 0   ; i-=4  ){
-               //OLS_Port.write( *(((uint8_t*)s_state->dma_buf[0])+i) & 0x7F );
-               uint8_t *crx = (uint8_t*)s_state->dma_buf[0];
-               OLS_Port.write( *(crx+i+0) );
-               OLS_Port.write( *(crx+i+2) );
-             }
-        */
-        /*
-        for( int i = (rle_buff_p - rle_buff)-2; i > 0  ; i-=2  ){
-          OLS_Port.write( rle_buff[i+1] -1 | 0x80 ) ;
-          OLS_Port.write( rle_buff[i+0] & 0x7F ) ;
-          }
-          */
-        /*
-        for( int i = 0  ;  i < 200  ; i++  )
-         OLS_Port.write( 8 );
-
-
-        for ( int i =  filled_sample_full_offset ; i >= 0 ; i-- ) {
-            cur = s_state->dma_buf[0][i];
-            if (channels_to_read == 1) {
-              OLS_Port.write(cur.sample2);
-              OLS_Port.write(cur.sample1);
-            }
-            }
-        */
-
-        /*
-        int x0 = readCount - (rle_buff_p-rle_buff)/2;
-        for( int i = 0; i < x0 ; i+=2 ){
-          OLS_Port.write( ((i/2)%2 ) | 0x80 );
-          OLS_Port.write( (i/2)%2 );
-        }
-    */
+        encoder.finish();
     }
     else
     {
@@ -630,6 +544,11 @@ void LogicAnalyzer::captureMilli()
             else
                 for (int i = (j == filled_desc ? filled_sample_offset : filled_full_sample_offset); i >= 0; i--)
                 {
+                    if (captureInterrupted())
+                    {
+                        digitalWrite(LED_PIN, LOW);
+                        return;
+                    }
                     // Serial.printf( "%02X %02X ", s_state->dma_buf[j][i].sample1,  s_state->dma_buf[j][i].sample2 );
                     cur = s_state->dma_buf[(j + s_state->dma_desc_triggered + s_state->dma_desc_count) % s_state->dma_desc_count][i];
 
