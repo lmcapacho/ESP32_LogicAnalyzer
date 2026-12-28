@@ -33,7 +33,7 @@ bool init(const InitConfig &cfg)
     if (capture_backend_bridge::allocate_dma_state_buffers(&state, cfg.raw_byte_size) != ESP_OK)
         return false;
     capture_backend_bridge::set_logic_state(cfg.ctx, state);
-    return capture_backend_esp32s3::configure(cfg.parallel, cfg.raw_byte_size);
+    return capture_backend_esp32s3::configure(cfg.parallel, state);
 #else
     capture_backend_bridge::LegacyOps legacy_ops = {};
     if (cfg.hooks)
@@ -75,8 +75,6 @@ Result capture(void *ctx, uint32_t timeout_ms)
         const auto native = capture_backend_esp32s3::capture(capture_backend_bridge::get_capture_byte_count(ctx), timeout_ms);
         state->dma_done = native.done;
         state->dma_desc_cur = native.completed_desc_count;
-        if (native.done)
-            capture_backend_esp32s3::copy_to_logic_state(state);
         return Result{native.done, native.completed_desc_count};
     }();
     return result;

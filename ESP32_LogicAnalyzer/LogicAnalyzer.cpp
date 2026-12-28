@@ -394,10 +394,10 @@ void LogicAnalyzer::captureMilli()
         const size_t pairs = s_state->dma_sample_per_desc;
         for (size_t i = readCount / 2; i-- > 0;) {
             const auto &p = s_state->dma_buf[i / pairs][i % pairs];
-            if (channels_to_read & 1) packet[used++] = p.sample2;
-            if (channels_to_read & 2) packet[used++] = p.unused2;
             if (channels_to_read & 1) packet[used++] = p.sample1;
             if (channels_to_read & 2) packet[used++] = p.unused1;
+            if (channels_to_read & 1) packet[used++] = p.sample2;
+            if (channels_to_read & 2) packet[used++] = p.unused2;
             if (used == sizeof(packet) || !i) {
                 size_t sent = 0;
                 while (sent < used) {

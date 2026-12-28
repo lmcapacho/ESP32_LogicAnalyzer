@@ -43,19 +43,18 @@ static_assert(sizeof(dmadesc_t) == 16, "ESP32-S3 DMA descriptor must be 16 bytes
 capture_backend_bridge::Config s_cfg = {};
 bool s_cfg_valid = false;
 size_t active_desc = 0;
-size_t active_bytes = 0;
 uint32_t s_sample_rate_hz = 1000000;
 bool s_pclk_output_ready = false;
 
 struct S3BackendState {
     dmadesc_t *dma_desc = nullptr;
-    uint8_t **frame_buf = nullptr;
+    capture_dma_elem_t **frame_buf = nullptr;
     size_t dma_desc_count = 0;
     size_t raw_byte_size = 0;
     int dma_num = -1;
     bool dma_ready = false;
     volatile bool capture_done = false;
-    volatile size_t completed_desc_count = 0;
+    size_t completed_desc_count = 0;
     volatile uint32_t eof_count = 0;
     volatile uintptr_t last_eof_desc = 0;
     uint32_t last_first_word = 0;
@@ -121,12 +120,6 @@ size_t calc_dma_chunk_size(size_t raw_byte_size, size_t index, size_t desc_count
 
 void free_frame_storage()
 {
-    if (s_s3.frame_buf) {
-        for (size_t i = 0; i < s_s3.dma_desc_count; ++i)
-            heap_caps_free(s_s3.frame_buf[i]);
-        heap_caps_free(s_s3.frame_buf);
-        s_s3.frame_buf = nullptr;
-    }
     if (s_s3.dma_desc) {
         heap_caps_free(s_s3.dma_desc);
         s_s3.dma_desc = nullptr;
@@ -141,7 +134,7 @@ esp_err_t ensure_frame_storage(size_t raw_byte_size)
         return ESP_ERR_INVALID_ARG;
 
     const size_t desc_count = calc_dma_desc_count(raw_byte_size);
-    if (s_s3.dma_desc && s_s3.frame_buf &&
+    if (s_s3.dma_desc &&
         s_s3.dma_desc_count == desc_count && s_s3.raw_byte_size == raw_byte_size)
         return ESP_OK;
 
@@ -149,23 +142,12 @@ esp_err_t ensure_frame_storage(size_t raw_byte_size)
 
     s_s3.dma_desc_count = desc_count;
     s_s3.raw_byte_size = raw_byte_size;
-    s_s3.frame_buf = static_cast<uint8_t **>(heap_caps_calloc(desc_count, sizeof(uint8_t *), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     s_s3.dma_desc = static_cast<dmadesc_t *>(heap_caps_calloc(desc_count, sizeof(dmadesc_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-    if (!s_s3.frame_buf || !s_s3.dma_desc)
-        return ESP_ERR_NO_MEM;
-
-    for (size_t i = 0; i < desc_count; ++i) {
-        const size_t chunk = calc_dma_chunk_size(raw_byte_size, i, desc_count);
-        s_s3.frame_buf[i] = static_cast<uint8_t *>(heap_caps_malloc(chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (!s_s3.frame_buf[i])
-            return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
+    return s_s3.dma_desc ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 void configure_dma_descriptors(size_t bytes)
 {
-    active_bytes = bytes;
     active_desc = calc_dma_desc_count(bytes);
     for (size_t i = 0; i < active_desc; ++i) {
         auto &desc = s_s3.dma_desc[i];
@@ -174,18 +156,6 @@ void configure_dma_descriptors(size_t bytes)
         desc.dw0.owner = 1;
         desc.buffer = s_s3.frame_buf[i];
         desc.next = i + 1 < active_desc ? &s_s3.dma_desc[i + 1] : nullptr;
-    }
-}
-
-void copy_frame_to_logic_state_impl(logic_analyzer_state_t *state)
-{
-    // SUMP walks pairs backwards, sending sample2 before sample1.
-    const size_t pairs = state->dma_buf_width / sizeof(capture_dma_elem_t);
-    for (size_t i = 0; i < active_bytes / 2; ++i) {
-        const uint8_t *src = &s_s3.frame_buf[2 * i / kS3DmaChunkBytes][2 * i % kS3DmaChunkBytes];
-        auto &pair = state->dma_buf[i / pairs][i % pairs];
-        pair.val1 = src[0];
-        pair.val2 = src[1];
     }
 }
 
@@ -230,7 +200,7 @@ bool dma_init_channel()
 
 } // namespace
 
-static void i2s_parallel_setup_s3(const capture_config_t *cfg)
+static void configure_camera(const capture_config_t *cfg)
 {
     if (!cfg)
         return;
@@ -253,7 +223,7 @@ static void i2s_parallel_setup_s3(const capture_config_t *cfg)
     LCD_CAM.cam_ctrl.cam_update = 1;
 
     LCD_CAM.cam_ctrl1.cam_clk_inv = 0;
-    LCD_CAM.cam_ctrl1.cam_2byte_en = 0;
+    LCD_CAM.cam_ctrl1.cam_2byte_en = 1;
     LCD_CAM.cam_ctrl1.cam_de_inv = 0;
     LCD_CAM.cam_ctrl1.cam_hsync_inv = 0;
     LCD_CAM.cam_ctrl1.cam_vsync_inv = 0;
@@ -261,14 +231,8 @@ static void i2s_parallel_setup_s3(const capture_config_t *cfg)
     LCD_CAM.cam_ctrl1.cam_start = 0;
     LCD_CAM.cam_ctrl1.cam_rec_data_bytelen = 0;
 
-    gpio_setup_in_s3(cfg->gpio_bus[0], CAM_DATA_IN0_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[1], CAM_DATA_IN1_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[2], CAM_DATA_IN2_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[3], CAM_DATA_IN3_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[4], CAM_DATA_IN4_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[5], CAM_DATA_IN5_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[6], CAM_DATA_IN6_IDX);
-    gpio_setup_in_s3(cfg->gpio_bus[7], CAM_DATA_IN7_IDX);
+    for (int i = 0; i < 16; ++i)
+        gpio_setup_in_s3(cfg->gpio_bus[i], CAM_DATA_IN0_IDX + i);
     s_pclk_output_ready = configure_pclk_output(cfg->gpio_clk_out);
     // Feed LEDC back to CAM_PCLK through the same pad. Route LEDC after setting direction.
     gpio_set_direction((gpio_num_t)cfg->gpio_clk_out, GPIO_MODE_INPUT_OUTPUT);
@@ -287,7 +251,11 @@ static void start_dma_capture_s3(size_t capture_bytes)
     s_s3.capture_done = false;
     s_s3.completed_desc_count = 0;
 
-    configure_dma_descriptors(capture_bytes);
+    // Use whole DMA blocks for repeated EOFs. SUMP only sends the requested samples.
+    const size_t block_bytes = capture_bytes <= 65536 ? capture_bytes : kS3DmaChunkBytes;
+    const size_t dma_bytes = capture_bytes <= 65536 ? capture_bytes :
+        calc_dma_desc_count(capture_bytes) * kS3DmaChunkBytes;
+    configure_dma_descriptors(dma_bytes);
     cam_reset_and_fifo();
 
     auto &in = GDMA.channel[s_s3.dma_num].in;
@@ -299,7 +267,7 @@ static void start_dma_capture_s3(size_t capture_bytes)
     in.peri_sel.sel = 5;
 
     LCD_CAM.cam_ctrl.cam_vs_eof_en = 0;
-    LCD_CAM.cam_ctrl1.cam_rec_data_bytelen = capture_bytes - 1;
+    LCD_CAM.cam_ctrl1.cam_rec_data_bytelen = block_bytes - 1;
     LCD_CAM.cam_ctrl.cam_update = 1;
 
     in.link.addr = (reinterpret_cast<uint32_t>(&s_s3.dma_desc[0])) & 0xFFFFF;
@@ -345,27 +313,31 @@ void stop()
     }
 }
 
-bool configure(const capture_config_t *cfg, int raw_byte_size)
+bool configure(const capture_config_t *cfg, logic_analyzer_state_t *state)
 {
-    if (!cfg || !s_cfg_valid)
+    if (!cfg || !s_cfg_valid || !state || state->dma_buf_width != kS3DmaChunkBytes ||
+        state->dma_sample_count * sizeof(uint16_t) != state->dma_desc_count * kS3DmaChunkBytes)
         return false;
-    if (ensure_frame_storage(raw_byte_size / 2) != ESP_OK)
+    if (ensure_frame_storage(state->dma_sample_count * sizeof(uint16_t)) != ESP_OK)
         return false;
 
-    i2s_parallel_setup_s3(cfg);
+    s_s3.frame_buf = state->dma_buf;
+    configure_camera(cfg);
     return s_s3.dma_ready;
 }
 
-Result capture(size_t capture_bytes, uint32_t timeout_ms)
+Result capture(size_t samples, uint32_t timeout_ms)
 {
-    if (!s_s3.dma_ready || !s_sample_rate_hz || !capture_bytes || capture_bytes > 65536 ||
+    const size_t capture_bytes = samples * sizeof(uint16_t);
+    if (!s_s3.dma_ready || !s_sample_rate_hz || !capture_bytes || samples > 65536 ||
         capture_bytes > s_s3.raw_byte_size || capture_bytes % 4)
         return Result{false, 0};
 
     start_dma_capture_s3(capture_bytes);
     auto &in = GDMA.channel[s_s3.dma_num].in;
     const unsigned long start_ms = millis();
-    while (!in.int_raw.in_suc_eof && !in.int_raw.in_dscr_empty &&
+    const volatile auto &last = s_s3.dma_desc[active_desc - 1];
+    while ((last.dw0.owner || !in.int_raw.in_suc_eof) &&
            !in.int_raw.in_dscr_err && millis() - start_ms < timeout_ms)
         delay(1);
 
@@ -381,17 +353,13 @@ Result capture(size_t capture_bytes, uint32_t timeout_ms)
         received += d.dw0.length;
         ++s_s3.completed_desc_count;
     }
-    s_s3.capture_done = !descriptor_error && received == capture_bytes && s_s3.eof_count;
+    s_s3.capture_done = !descriptor_error && s_s3.completed_desc_count == active_desc &&
+                        received >= capture_bytes && s_s3.eof_count;
     if (s_s3.capture_done)
         memcpy(&s_s3.last_first_word, s_s3.frame_buf[0], sizeof(uint32_t));
     else
         ESP_LOGW(S3_HAL_TAG, "Incomplete DMA capture: %u/%u bytes", received, capture_bytes);
     return Result{ s_s3.capture_done, s_s3.completed_desc_count };
-}
-
-void copy_to_logic_state(logic_analyzer_state_t *state)
-{
-    copy_frame_to_logic_state_impl(state);
 }
 
 DebugSnapshot debug_snapshot()
