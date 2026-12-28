@@ -118,9 +118,9 @@ typedef struct
 {
     lldesc_t *dma_desc;
     dma_elem_t **dma_buf;
-    bool dma_done;
+    volatile bool dma_done;
     size_t dma_desc_count;
-    size_t dma_desc_cur;
+    volatile size_t dma_desc_cur;
     int dma_desc_triggered;
     size_t dma_received_count;
     size_t dma_filtered_count;
@@ -191,12 +191,13 @@ private:
     
     void dma_desc_deinit();
     esp_err_t dma_desc_init(int raw_byte_size);
-    void start_dma_capture(void);
+    bool start_dma_capture(void);
+    void abort_dma_capture();
     void dma_serializer(dma_elem_t *dma_buffer);
     void dmabuff_compresser_ch1(uint8_t *dma_buffer);
     void dmabuff_compresser_ch2(uint8_t *dma_buffer);
 
-    void i2s_conf_reset();
+    bool i2s_conf_reset();
     void i2s_parallel_setup(const i2s_parallel_config_t *cfg);
 
     bool rle_init(void);

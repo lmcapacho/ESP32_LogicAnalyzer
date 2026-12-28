@@ -1,6 +1,16 @@
 #include "LogicAnalyzer.h"
 
-void LogicAnalyzer::start_dma_capture(void)
+void LogicAnalyzer::abort_dma_capture()
+{
+    ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
+    I2S0.int_ena.val = 0;
+    I2S0.conf.rx_start = 0;
+    I2S0.in_link.stop = 1;
+    i2s_conf_reset();
+    I2S0.int_clr.val = I2S0.int_raw.val;
+}
+
+bool LogicAnalyzer::start_dma_capture(void)
 {
     s_state->dma_done = false;
     s_state->dma_desc_cur = 0;
@@ -14,11 +24,18 @@ void LogicAnalyzer::start_dma_capture(void)
         time_debug_indice_dma[i] = time_debug_indice_rle[i] = 0;
 
     ESP_ERROR_CHECK(esp_intr_disable(s_state->i2s_intr_handle));
-    i2s_conf_reset();
+    if (!i2s_conf_reset())
+        return false;
 
-    I2S0.in_link.addr = (uint32_t)&s_state->dma_desc[0];
-    I2S0.in_link.start = 1;
-    I2S0.int_clr.val = I2S0.int_raw.val;
+    // Reclaim partially filled descriptors before restarting the link.
+    for (size_t i = 0; i < s_state->dma_desc_count; ++i)
+    {
+        lldesc_t &desc = s_state->dma_desc[i];
+        memset(s_state->dma_buf[i], 0, desc.size);
+        desc.length = 0;
+        desc.eof = 0;
+        desc.owner = 1;
+    }
 
     I2S0.int_ena.val = 0;
     I2S0.int_ena.in_done = 1;
@@ -47,15 +64,15 @@ void LogicAnalyzer::start_dma_capture(void)
         pd->qe.stqe_next = 0x0;
     }
 
-    // clear dma buffers
-    for (int i = 0; i < s_state->dma_desc_count; ++i)
-        memset(s_state->dma_buf[i], 0, s_state->dma_desc[i].length);
+    I2S0.in_link.stop = 0;
+    I2S0.in_link.addr = (uint32_t)&s_state->dma_desc[0];
+    I2S0.int_clr.val = I2S0.int_raw.val;
+    I2S0.in_link.start = 1;
 
     // Enable the Interrupt
     ESP_ERROR_CHECK(esp_intr_enable(s_state->i2s_intr_handle));
 
-    // taskENTER_CRITICAL(&myMutex);
-    // I2S0.conf.rx_start = 1;
+    return true;
 }
 
 void LogicAnalyzer::i2s_isr(void *arg)
@@ -88,7 +105,7 @@ void LogicAnalyzer::i2s_isr(void *arg)
         // else if(channels_to_read==2)
         //   dmabuff_compresser_ch2( (uint8_t*)s_state->dma_buf[ s_state->dma_desc_cur % s_state->dma_desc_count] );
 
-        if (time_debug_indice_dma_p < time_debug_indice_lenght)
+        if (time_debug_indice_rle_p < time_debug_indice_lenght)
             time_debug_indice_rle[time_debug_indice_rle_p++] = xthal_get_ccount();
 
         // Serial_Debug_Port.printf("DMA INT Number %d Status 0x%xX\r\n", s_state->dma_desc_cur, I2S0.int_raw.val);
@@ -279,7 +296,7 @@ esp_err_t LogicAnalyzer::dma_desc_init(int raw_byte_size)
     return ESP_OK;
 }
 
-void LogicAnalyzer::i2s_conf_reset()
+bool LogicAnalyzer::i2s_conf_reset()
 {
     // Toggle some reset bits in LC_CONF register
     I2S0.lc_conf.in_rst = 1;
@@ -298,9 +315,11 @@ void LogicAnalyzer::i2s_conf_reset()
     I2S0.conf.tx_reset = 0;
     I2S0.conf.tx_fifo_reset = 1;
     I2S0.conf.tx_fifo_reset = 0;
-    while (I2S0.state.rx_fifo_reset_back)
-    {
-    }
+    // Also called from the ISR: never spin indefinitely on a stuck FIFO.
+    for (unsigned i = 0; i < 10000; ++i)
+        if (!I2S0.state.rx_fifo_reset_back)
+            return true;
+    return false;
 }
 
 void LogicAnalyzer::i2s_parallel_setup(const i2s_parallel_config_t *cfg)

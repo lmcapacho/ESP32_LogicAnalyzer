@@ -266,13 +266,36 @@ void LogicAnalyzer::captureMilli()
     ESP_LOGD(TAG, "dma_sample_count: %d", s_state->dma_sample_count);
     rle_init();
 
-    start_dma_capture();
+    if (!start_dma_capture())
+    {
+        digitalWrite(LED_PIN, LOW);
+        return;
+    }
     yield();
     I2S0.conf.rx_start = 1;
     delay(100); // this delay is strictly need for error free capturing...
 
+    // Allow two descriptor periods at the requested SUMP rate plus scheduling slack.
+    // Waiting for a trigger can last indefinitely while descriptors keep arriving.
+    const uint32_t stallMs = 1000 + 2ULL * s_state->dma_val_per_desc * (divider + 1) / 100000;
+    size_t completed = s_state->dma_desc_cur;
+    uint32_t lastProgress = millis();
     while (!s_state->dma_done)
-        delay(100);
+    {
+        const size_t current = s_state->dma_desc_cur;
+        if (current != completed)
+        {
+            completed = current;
+            lastProgress = millis();
+        }
+        else if (millis() - lastProgress >= stallMs && !s_state->dma_done)
+        {
+            abort_dma_capture();
+            digitalWrite(LED_PIN, LOW);
+            return;
+        }
+        delay(1);
+    }
 
     yield();
 
