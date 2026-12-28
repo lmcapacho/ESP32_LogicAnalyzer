@@ -1,5 +1,11 @@
 #include "LogicAnalyzer.h"
 
+// Leave RESET queued for loop() so a following QUERY is never discarded.
+static bool resetPending()
+{
+    return OLS_Port.available() > 0 && OLS_Port.peek() == SUMP_RESET;
+}
+
 void LogicAnalyzer::begin()
 {
     i2s_parallel_config_t cfg;
@@ -72,6 +78,15 @@ void LogicAnalyzer::handleCommand(int cmdByte)
     switch (cmdByte)
     {
     case SUMP_RESET:
+        trigger = 0;
+        trigger_values = 0;
+        stop_at_desc = -1;
+        readCount = s_state->dma_sample_count;
+        delayCount = 0;
+        channels_to_read = 3;
+        rleEnabled = false;
+        // Preserve the configured clock and its divider until SET_DIVIDER.
+        digitalWrite(LED_PIN, LOW);
         break;
     case SUMP_QUERY:
         OLS_Port.print(F("1ALS"));
@@ -282,6 +297,12 @@ void LogicAnalyzer::captureMilli()
     uint32_t lastProgress = millis();
     while (!s_state->dma_done)
     {
+        if (resetPending())
+        {
+            abort_dma_capture();
+            digitalWrite(LED_PIN, LOW);
+            return;
+        }
         const size_t current = s_state->dma_desc_cur;
         if (current != completed)
         {
@@ -300,6 +321,8 @@ void LogicAnalyzer::captureMilli()
     yield();
 
     digitalWrite(LED_PIN, LOW);
+    if (resetPending())
+        return;
 #ifdef _DEBUG_MODE_
     Serial_Debug_Port.printf("ReadCount:  %d complete\r\n", readCount);
     Serial_Debug_Port.printf("DMA Desc Current: %d\r\n", s_state->dma_desc_cur);
@@ -415,6 +438,8 @@ void LogicAnalyzer::captureMilli()
 #if ALLOW_ZERO_RLE
             for (int i = rle_fill - 4; i >= 0; i -= 4)
             {
+                if (resetPending())
+                    return;
                 // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
                 // if( rle_buff[i+1] !=0 )
 
@@ -426,6 +451,8 @@ void LogicAnalyzer::captureMilli()
 #else
             for (int i = rle_fill - 2; i >= 0; i -= 2)
             {
+                if (resetPending())
+                    return;
                 OLS_Port.write(rle_buff[i]);
                 OLS_Port.write(rle_buff[i + 1]);
             }
@@ -442,6 +469,8 @@ void LogicAnalyzer::captureMilli()
 
             for (int i = rle_fill - 2; i >= 0; i -= 2)
             {
+                if (resetPending())
+                    return;
                 // for( int i =  rle_sample_req_count;  i>=0 ; i-=2  ){
                 if (rle_buff[i + 1] != 0)
                     OLS_Port.write(rle_buff[i + 1] | 0x80); // Count sent first
@@ -451,6 +480,8 @@ void LogicAnalyzer::captureMilli()
             // for( int i =  (rle_buff_p - rle_buff)-1;  i>=0 ; i--  ){
             for (int i = rle_fill - 1; i >= 0; i--)
             {
+                if (resetPending())
+                    return;
                 OLS_Port.write(rle_buff[i]);
             }
 
@@ -517,6 +548,11 @@ void LogicAnalyzer::captureMilli()
             else
                 for (int i = (j == filled_desc ? filled_sample_offset : filled_full_sample_offset); i >= 0; i--)
                 {
+                    if (resetPending())
+                    {
+                        digitalWrite(LED_PIN, LOW);
+                        return;
+                    }
                     // Serial.printf( "%02X %02X ", s_state->dma_buf[j][i].sample1,  s_state->dma_buf[j][i].sample2 );
                     cur = s_state->dma_buf[(j + s_state->dma_desc_triggered + s_state->dma_desc_count) % s_state->dma_desc_count][i];
 
