@@ -45,7 +45,7 @@
 // Capture Settings
 // ==============================
 
-#define CAPTURE_SIZE      128000   // total number of samples
+#define CAPTURE_SIZE      128000   // DMA bytes, two per uncompressed sample
 #define RLE_BUFFER_SIZE    96000   // buffer size for compressed data
 
 // ==============================
